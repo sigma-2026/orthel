@@ -12,11 +12,11 @@ fi
 
 if [[ "${SIMD_MODE}" == "true" ]]; then
   FINAL_WASM="${OUT_DIR}/orthel-simd.wasm"
-  BUILD_RUSTFLAGS="-C target-feature=+simd128"
+  BUILD_RUSTFLAGS="-C target-feature=+simd128 -C link-arg=--gc-sections -C link-arg=--strip-all"
   echo "[orthel] Building OPTIONAL simd128 orthel-wasm -> ${FINAL_WASM}..."
 else
   FINAL_WASM="${OUT_DIR}/orthel.wasm"
-  BUILD_RUSTFLAGS=""
+  BUILD_RUSTFLAGS="-C link-arg=--gc-sections -C link-arg=--strip-all"
   echo "[orthel] Building baseline MVP orthel-wasm (profile: wasm-release)..."
 fi
 
@@ -29,12 +29,21 @@ RUSTFLAGS="${BUILD_RUSTFLAGS}" cargo build \
   --profile wasm-release
 
 if command -v wasm-opt >/dev/null 2>&1; then
+  COMMON_WASM_OPT_FLAGS=(
+    -Oz
+    --enable-bulk-memory
+    --enable-nontrapping-float-to-int
+    --enable-sign-ext
+    --enable-mutable-globals
+    --strip-debug
+    --strip-producers
+  )
   if [[ "${SIMD_MODE}" == "true" ]]; then
-    echo "[orthel] Running wasm-opt -Oz --enable-simd --strip-debug --strip-producers..."
-    wasm-opt -Oz --enable-simd --strip-debug --strip-producers "${RAW_WASM}" -o "${FINAL_WASM}"
+    echo "[orthel] Running wasm-opt -Oz --enable-simd..."
+    wasm-opt "${COMMON_WASM_OPT_FLAGS[@]}" --enable-simd "${RAW_WASM}" -o "${FINAL_WASM}"
   else
-    echo "[orthel] Running wasm-opt -Oz --strip-debug --strip-producers..."
-    wasm-opt -Oz --strip-debug --strip-producers "${RAW_WASM}" -o "${FINAL_WASM}"
+    echo "[orthel] Running wasm-opt -Oz (baseline MVP + bulk-memory, no simd128/ref-types)..."
+    wasm-opt "${COMMON_WASM_OPT_FLAGS[@]}" "${RAW_WASM}" -o "${FINAL_WASM}"
   fi
 else
   echo "[orthel] wasm-opt not found; copying rustc/LLVM-optimized binary directly."

@@ -75,6 +75,7 @@ impl<K: Ord, V> SortedMap<K, V> {
     }
 
     /// Consume the map into its sorted `(key, value)` pairs.
+    #[cfg(test)]
     pub(crate) fn into_vec(self) -> Vec<(K, V)> {
         self.entries
     }

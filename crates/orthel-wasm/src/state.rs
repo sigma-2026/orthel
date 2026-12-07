@@ -1,5 +1,6 @@
 //! Encapsulated single-threaded WASM linear-memory response store and status codes.
 
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
 /// Layout succeeded; inspect `orthel_result_ptr` / `orthel_result_len`.

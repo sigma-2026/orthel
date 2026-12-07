@@ -5,13 +5,12 @@
 //! - [`geometry`]: Endpoint anchors, perpendicular port stubs, multi-hop corridors, nested self-loops, and collinear simplification
 
 mod channels;
-mod geometry;
+pub(crate) mod geometry;
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::geom::Rect;
-use crate::index::SortedMap;
 use crate::model::{EdgeRoute, Point, PortSide};
 
 use super::ir::{PipelineContext, PlacedGraph};
@@ -55,21 +54,22 @@ impl EdgeRouter for ChannelOrthogonalRouter {
             .max(ctx.options.edge_spacing.max(6.0))
             .min((ctx.options.node_spacing * 0.4).max(4.0));
 
-        // Pre-count portless attachments per `(node_idx, side)` so parallel portless
-        // edges fan out cleanly from distinct anchor slots along the node boundary.
-        let mut side_totals: SortedMap<(usize, PortSide), usize> = SortedMap::new();
+        // Pre-count portless attachments per `(node_idx, side)` in O(1) flat arrays
+        // so parallel portless edges fan out cleanly from distinct boundary anchor slots.
+        let side_slots = ctx.graph.nodes.len() * 5;
+        let mut side_totals = vec![0_usize; side_slots];
         for we in working_edges {
             let orig = &ctx.graph.edges[we.original_index];
             if orig.source_port.is_none() {
-                let s = geometry::default_source_side(ctx.options.direction, we.reversed);
-                *side_totals.entry_or_insert_with((orig.source_node as usize, s), || 0) += 1;
+                let s = geometry::default_source_side(ctx.options.direction, we.reversed) as usize;
+                side_totals[(orig.source_node as usize) * 5 + s] += 1;
             }
             if orig.target_port.is_none() {
-                let s = geometry::default_target_side(ctx.options.direction, we.reversed);
-                *side_totals.entry_or_insert_with((orig.target_node as usize, s), || 0) += 1;
+                let s = geometry::default_target_side(ctx.options.direction, we.reversed) as usize;
+                side_totals[(orig.target_node as usize) * 5 + s] += 1;
             }
         }
-        let mut side_cursors: SortedMap<(usize, PortSide), usize> = SortedMap::new();
+        let mut side_cursors = vec![0_usize; side_slots];
 
         let mut requests: Vec<ChannelRequest> = Vec::new();
         let mut prepared: Vec<PreparedEdge> = Vec::with_capacity(working_edges.len());
@@ -81,13 +81,10 @@ impl EdgeRouter for ChannelOrthogonalRouter {
 
             let src_fallback = geometry::default_source_side(ctx.options.direction, we.reversed);
             let src_t = if orig.source_port.is_none() {
-                let total = side_totals
-                    .get(&(src_idx, src_fallback))
-                    .copied()
-                    .unwrap_or(1);
-                let cur = side_cursors.entry_or_insert_with((src_idx, src_fallback), || 0);
-                let slot = *cur;
-                *cur += 1;
+                let k = src_idx * 5 + (src_fallback as usize);
+                let total = side_totals[k].max(1);
+                let slot = side_cursors[k];
+                side_cursors[k] = slot + 1;
                 ((slot as f32) + 1.0) / ((total as f32) + 1.0)
             } else {
                 0.5
@@ -95,13 +92,10 @@ impl EdgeRouter for ChannelOrthogonalRouter {
 
             let tgt_fallback = geometry::default_target_side(ctx.options.direction, we.reversed);
             let tgt_t = if orig.target_port.is_none() {
-                let total = side_totals
-                    .get(&(tgt_idx, tgt_fallback))
-                    .copied()
-                    .unwrap_or(1);
-                let cur = side_cursors.entry_or_insert_with((tgt_idx, tgt_fallback), || 0);
-                let slot = *cur;
-                *cur += 1;
+                let k = tgt_idx * 5 + (tgt_fallback as usize);
+                let total = side_totals[k].max(1);
+                let slot = side_cursors[k];
+                side_cursors[k] = slot + 1;
                 ((slot as f32) + 1.0) / ((total as f32) + 1.0)
             } else {
                 0.5
@@ -219,6 +213,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
             ctx.graph.edges.len()
         ];
 
+        let spatial = geometry::NodeSpatialIndex::build(&placed.nodes);
         let clearance = (ctx.options.node_spacing * 0.25)
             .min(ctx.options.edge_spacing * 0.5)
             .max(3.0);
@@ -268,6 +263,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
             let polyline = geometry::avoid_node_obstacles(
                 simplified,
                 &placed.nodes,
+                &spatial,
                 item.src_node_idx,
                 item.tgt_node_idx,
                 clearance,
@@ -279,6 +275,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                     item.label_width,
                     item.label_height,
                     &placed.nodes,
+                    &spatial,
                     &placed_labels,
                     ctx.options.edge_spacing.max(4.0),
                 );

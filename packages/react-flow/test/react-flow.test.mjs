@@ -149,6 +149,24 @@ test(
     assert.ok(inner.position.x >= 15 && inner.position.y >= 15);
     assert.ok(nestedOut.result.edges[0].labelPos !== undefined);
     assert.deepEqual(nestedOut.edges[0].data.orthelLabelPos, nestedOut.result.edges[0].labelPos);
+
+    // Cross-hierarchy container-endpoint edge attached cleanly to container border
+    const crossOut = session.layout(
+      [
+        { id: "grp-a", position: { x: 0, y: 0 } },
+        { id: "n-a", parentId: "grp-a", position: { x: 0, y: 0 }, width: 100, height: 40 },
+        { id: "grp-b", position: { x: 0, y: 0 } },
+        { id: "n-b", parentId: "grp-b", position: { x: 0, y: 0 }, width: 100, height: 40 },
+      ],
+      [{ id: "e-grp", source: "grp-a", target: "grp-b" }],
+      { direction: "right", groupPadding: 16 },
+    );
+    const pts = crossOut.edges[0].data.orthelPoints;
+    const grpA = crossOut.nodes.find((n) => n.id === "grp-a");
+    const grpB = crossOut.nodes.find((n) => n.id === "grp-b");
+    assert.ok(pts.length >= 2);
+    assert.ok(Math.abs(pts[0].x - (grpA.position.x + grpA.width)) < 1.0);
+    assert.ok(Math.abs(pts[pts.length - 1].x - grpB.position.x) < 1.0);
   },
 );
 

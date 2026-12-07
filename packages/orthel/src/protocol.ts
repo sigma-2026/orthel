@@ -11,6 +11,9 @@ export const NONE_U32 = 0xffffffff;
 export const FLAG_COMPACT_PLACEMENT = 1 << 0;
 export const FLAG_HAS_GROUPS = 1 << 1;
 export const FLAG_HAS_EDGE_LABELS = 1 << 2;
+export const FLAG_LONGEST_PATH_LAYERING = 1 << 3;
+export const FLAG_ALGO_TREE = 1 << 4;
+export const FLAG_ALGO_FORCE = 1 << 5;
 
 export const RESP_EDGE_FLAG_REVERSED = 1 << 0;
 export const RESP_EDGE_FLAG_LABEL_POS = 1 << 1;

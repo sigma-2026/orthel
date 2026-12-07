@@ -16,19 +16,19 @@ impl ByteWriter {
         }
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn write_u32(&mut self, value: u32) {
         self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
     #[inline]
     pub(crate) fn write_f32(&mut self, value: f32) {
-        self.buf.extend_from_slice(&value.to_le_bytes());
+        self.write_u32(value.to_bits());
     }
 
     pub(crate) fn into_vec(self) -> Vec<u8> {
@@ -55,6 +55,7 @@ impl<'a> ByteReader<'a> {
 
     /// Verify that at least `count * record_bytes` remain before allocating `Vec::with_capacity`.
     /// Prevents OOM panics when decoding malformed or adversarial counts.
+    #[inline(never)]
     pub(crate) fn ensure_records(&self, count: usize, record_bytes: usize) -> Result<(), AbiError> {
         let required = count
             .checked_mul(record_bytes)
@@ -65,29 +66,31 @@ impl<'a> ByteReader<'a> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(crate) fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], AbiError> {
         let end = self.offset.checked_add(N).ok_or(AbiError::UnexpectedEof)?;
-        if end > self.bytes.len() {
-            return Err(AbiError::UnexpectedEof);
-        }
+        let slice = self
+            .bytes
+            .get(self.offset..end)
+            .ok_or(AbiError::UnexpectedEof)?;
         let mut out = [0_u8; N];
-        out.copy_from_slice(&self.bytes[self.offset..end]);
+        out.copy_from_slice(slice);
         self.offset = end;
         Ok(out)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn read_u32(&mut self) -> Result<u32, AbiError> {
         Ok(u32::from_le_bytes(self.read_bytes::<4>()?))
     }
 
     #[inline]
     pub(crate) fn read_f32(&mut self) -> Result<f32, AbiError> {
-        Ok(f32::from_le_bytes(self.read_bytes::<4>()?))
+        Ok(f32::from_bits(self.read_u32()?))
     }
 
     /// Read a `u32` enum discriminant, rejecting out-of-range values (> 255).
-    #[inline]
+    #[inline(never)]
     pub(crate) fn read_discriminant(&mut self) -> Result<u8, AbiError> {
         let raw = self.read_u32()?;
         u8::try_from(raw).map_err(|_| AbiError::InvalidDiscriminant)

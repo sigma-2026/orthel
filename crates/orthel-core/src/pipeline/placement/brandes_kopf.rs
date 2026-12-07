@@ -193,23 +193,18 @@ fn vertical_alignment(
         return (root, align);
     }
 
-    let layer_iter: Vec<usize> = if top_to_bottom {
-        (1..layer_count).collect()
-    } else {
-        (0..(layer_count - 1)).rev().collect()
-    };
-
-    for layer_idx in layer_iter {
+    for step in 0..(layer_count - 1) {
+        let layer_idx = if top_to_bottom {
+            step + 1
+        } else {
+            layer_count - 2 - step
+        };
         let layer = &bk.layers[layer_idx];
         let mut last_aligned_pos: Option<usize> = None;
+        let len = layer.len();
 
-        let idx_iter: Vec<usize> = if left_to_right {
-            (0..layer.len()).collect()
-        } else {
-            (0..layer.len()).rev().collect()
-        };
-
-        for slot in idx_iter {
+        for i in 0..len {
+            let slot = if left_to_right { i } else { len - 1 - i };
             let vertex = layer[slot];
             let nbrs = if top_to_bottom {
                 &bk.upper_nbrs[vertex]

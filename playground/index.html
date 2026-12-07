@@ -64,6 +64,19 @@
           <option value="up">Up (BT)</option>
         </select>
       </label>
+      <label>Algorithm
+        <select id="algorithm">
+          <option value="layered">Layered (Orthogonal)</option>
+          <option value="tree">Tree (Tidy)</option>
+          <option value="force">Force (Fruchterman–Reingold)</option>
+        </select>
+      </label>
+      <label>Layering
+        <select id="layering">
+          <option value="networkSimplex">Network Simplex</option>
+          <option value="longestPath">Longest Path</option>
+        </select>
+      </label>
       <label>Placer
         <select id="strategy">
           <option value="balanced">Balanced (Brandes–Köpf)</option>
@@ -170,6 +183,8 @@
 
     function runLayout() {
       const direction = document.getElementById("direction").value;
+      const algorithm = document.getElementById("algorithm").value;
+      const layeringStrategy = document.getElementById("layering").value;
       const placementStrategy = document.getElementById("strategy").value;
       const stabilityWeight = Number(document.getElementById("stability").value);
       document.getElementById("stabVal").textContent = stabilityWeight.toFixed(2);
@@ -177,7 +192,15 @@
       const tStart = performance.now();
       const res = engine.layout(
         { ...state, previousLayout: prevLayout },
-        { direction, stabilityWeight, placementStrategy, padding: 32, groupPadding: 18 },
+        {
+          direction,
+          algorithm,
+          layeringStrategy,
+          stabilityWeight,
+          placementStrategy,
+          padding: 32,
+          groupPadding: 18,
+        },
       );
       const layoutMs = performance.now() - tStart;
       prevLayout = toPreviousLayout(res);
@@ -224,6 +247,8 @@
       runLayout();
     });
     document.getElementById("direction").addEventListener("change", runLayout);
+    document.getElementById("algorithm").addEventListener("change", runLayout);
+    document.getElementById("layering").addEventListener("change", runLayout);
     document.getElementById("strategy").addEventListener("change", runLayout);
     document.getElementById("stability").addEventListener("input", runLayout);
     document.getElementById("resetBtn").addEventListener("click", () => {

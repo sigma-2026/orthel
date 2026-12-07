@@ -11,6 +11,7 @@
 //! Multi-component graphs are decomposed cleanly via [`components`] so disconnected
 //! subgraphs preserve tight proportions before packing.
 
+pub(crate) mod alt_algos;
 pub mod components;
 pub mod crossing;
 pub mod cycle_break;
@@ -30,7 +31,7 @@ pub use ir::{
     AcyclicGraph, LayeredGraph, OrderedGraph, PipelineContext, PlacedGraph, SegmentEdge,
     WorkingEdge,
 };
-pub use layering::LongestPathLayerer;
+pub use layering::{LongestPathLayerer, NetworkSimplexLayerer};
 pub use placement::{BrandesKopfPlacer, CompactAlignedPlacer};
 pub use routing::ChannelOrthogonalRouter;
 pub use traits::{CoordinateAssigner, CrossingMinimizer, CycleBreaker, EdgeRouter, LayerAssigner};
@@ -38,7 +39,7 @@ pub use traits::{CoordinateAssigner, CrossingMinimizer, CycleBreaker, EdgeRouter
 /// Type alias for the default clean-room 5-stage pipeline.
 pub type DefaultPipeline = LayoutPipeline<
     GreedyFasCycleBreaker,
-    LongestPathLayerer,
+    NetworkSimplexLayerer,
     BarycenterCrossingMinimizer,
     BrandesKopfPlacer,
     ChannelOrthogonalRouter,
@@ -66,7 +67,7 @@ impl DefaultPipeline {
     pub const fn standard() -> Self {
         Self {
             cycle_breaker: GreedyFasCycleBreaker,
-            layer_assigner: LongestPathLayerer,
+            layer_assigner: NetworkSimplexLayerer,
             crossing_minimizer: BarycenterCrossingMinimizer,
             coordinate_assigner: BrandesKopfPlacer,
             edge_router: ChannelOrthogonalRouter,

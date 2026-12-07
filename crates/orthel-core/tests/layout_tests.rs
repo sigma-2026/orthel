@@ -492,3 +492,69 @@ fn edge_labels_place_without_overlapping_nodes_or_other_labels() {
         rects.push((lp.x, lp.y, w, h));
     }
 }
+
+#[test]
+fn tree_and_force_algorithms_produce_non_overlapping_orthogonal_layouts() {
+    let graph = Graph {
+        nodes: (0..8).map(|i| Node::new(i, 100.0, 44.0)).collect(),
+        ports: vec![],
+        edges: vec![
+            Edge::new(0, 0, 1),
+            Edge::new(1, 0, 2),
+            Edge::new(2, 1, 3),
+            Edge::new(3, 1, 4),
+            Edge::new(4, 2, 5),
+            Edge::new(5, 2, 6),
+            Edge::new(6, 6, 7).with_label(48.0, 16.0),
+        ],
+        ..Graph::default()
+    };
+
+    for algo in [
+        orthel_core::LayoutAlgorithm::Tree,
+        orthel_core::LayoutAlgorithm::Force,
+    ] {
+        let opts = LayoutOptions::default().with_algorithm(algo);
+        let res = layout(&graph, &opts).expect("alt algorithm layout");
+        assert_eq!(res.nodes.len(), 8);
+        assert_eq!(res.edges.len(), 7);
+        assert_no_node_overlap(&res.nodes);
+        for edge in &res.edges {
+            assert_strictly_orthogonal(&edge.points);
+        }
+        assert!(res.edges[6].label_pos.is_some());
+    }
+}
+
+#[test]
+fn large_1000_node_graph_layouts_cleanly_across_strategies() {
+    let n = 1000_u32;
+    let nodes: Vec<Node> = (0..n).map(|i| Node::new(i, 120.0, 44.0)).collect();
+    let mut edges = Vec::with_capacity(1500);
+    let mut eid = 0_u32;
+    for i in 0..(n - 1) {
+        edges.push(Edge::new(eid, i, i + 1));
+        eid += 1;
+        if i + 5 < n && i % 2 == 0 {
+            edges.push(Edge::new(eid, i, i + 5));
+            eid += 1;
+        }
+    }
+    let graph = Graph {
+        nodes,
+        edges,
+        ..Graph::default()
+    };
+
+    for opts in [
+        LayoutOptions::default(),
+        LayoutOptions::default().with_algorithm(orthel_core::LayoutAlgorithm::Tree),
+        LayoutOptions::default().with_algorithm(orthel_core::LayoutAlgorithm::Force),
+    ] {
+        let res = layout(&graph, &opts).expect("1000-node layout");
+        assert_eq!(res.nodes.len(), 1000);
+        for e in &res.edges {
+            assert_strictly_orthogonal(&e.points);
+        }
+    }
+}

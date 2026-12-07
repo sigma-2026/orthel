@@ -93,10 +93,14 @@ test("encodeRequest <-> decodeRequest roundtrips placementStrategy, nested group
     direction: "down",
     stabilityWeight: 0.75,
     placementStrategy: "compact",
+    layeringStrategy: "longestPath",
+    algorithm: "tree",
   });
   const decoded = decodeRequest(encoded);
   assert.equal(decoded.options.direction, "down");
   assert.equal(decoded.options.placementStrategy, "compact");
+  assert.equal(decoded.options.layeringStrategy, "longestPath");
+  assert.equal(decoded.options.algorithm, "tree");
   assert.equal(decoded.graph.nodes[0].groupId, 3);
   assert.equal(decoded.graph.nodes[0].portConstraint, "fixedSide");
   assert.equal(decoded.graph.nodes[0].layerHint, 0);

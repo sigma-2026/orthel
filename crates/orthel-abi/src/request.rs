@@ -2,16 +2,17 @@
 
 use alloc::vec::Vec;
 use orthel_core::{
-    Direction, Edge, Graph, Group, LayoutOptions, Node, PlacementStrategy, Port, PortConstraint,
-    PortSide, PreviousLayout, PreviousNodePos,
+    Direction, Edge, Graph, Group, LayeringStrategy, LayoutAlgorithm, LayoutOptions, Node,
+    PlacementStrategy, Port, PortConstraint, PortSide, PreviousLayout, PreviousNodePos,
 };
 
 use crate::cursor::{ByteReader, ByteWriter};
 use crate::error::AbiError;
 use crate::spec::{
-    ABI_VERSION, FLAG_COMPACT_PLACEMENT, FLAG_HAS_EDGE_LABELS, FLAG_HAS_GROUPS, MAGIC, NONE_U32,
-    REQ_EDGE_BYTES, REQ_EDGE_LABEL_BYTES, REQ_GROUP_BYTES, REQ_HEADER_BYTES, REQ_NODE_BYTES,
-    REQ_OPTIONS_BYTES, REQ_PORT_BYTES, REQ_PREV_NODE_BYTES,
+    ABI_VERSION, FLAG_ALGO_FORCE, FLAG_ALGO_TREE, FLAG_COMPACT_PLACEMENT, FLAG_HAS_EDGE_LABELS,
+    FLAG_HAS_GROUPS, FLAG_LONGEST_PATH_LAYERING, MAGIC, NONE_U32, REQ_EDGE_BYTES,
+    REQ_EDGE_LABEL_BYTES, REQ_GROUP_BYTES, REQ_HEADER_BYTES, REQ_NODE_BYTES, REQ_OPTIONS_BYTES,
+    REQ_PORT_BYTES, REQ_PREV_NODE_BYTES,
 };
 
 /// Encode a `(Graph, LayoutOptions)` request into an `OTHL` v1 byte buffer.
@@ -67,6 +68,14 @@ pub fn encode_request(graph: &Graph, options: &LayoutOptions) -> Vec<u8> {
         PlacementStrategy::Balanced => 0,
         PlacementStrategy::Compact => FLAG_COMPACT_PLACEMENT,
     };
+    if options.layering_strategy == LayeringStrategy::LongestPath {
+        flags |= FLAG_LONGEST_PATH_LAYERING;
+    }
+    match options.algorithm {
+        LayoutAlgorithm::Layered => {}
+        LayoutAlgorithm::Tree => flags |= FLAG_ALGO_TREE,
+        LayoutAlgorithm::Force => flags |= FLAG_ALGO_FORCE,
+    }
     if has_groups {
         flags |= FLAG_HAS_GROUPS;
     }
@@ -244,6 +253,18 @@ fn decode_options(r: &mut ByteReader<'_>) -> Result<(LayoutOptions, u32), AbiErr
     } else {
         PlacementStrategy::Balanced
     };
+    let layering_strategy = if (flags & FLAG_LONGEST_PATH_LAYERING) != 0 {
+        LayeringStrategy::LongestPath
+    } else {
+        LayeringStrategy::NetworkSimplex
+    };
+    let algorithm = if (flags & FLAG_ALGO_TREE) != 0 {
+        LayoutAlgorithm::Tree
+    } else if (flags & FLAG_ALGO_FORCE) != 0 {
+        LayoutAlgorithm::Force
+    } else {
+        LayoutAlgorithm::Layered
+    };
 
     Ok((
         LayoutOptions {
@@ -256,6 +277,8 @@ fn decode_options(r: &mut ByteReader<'_>) -> Result<(LayoutOptions, u32), AbiErr
             stability_weight,
             crossing_sweeps,
             placement_strategy,
+            layering_strategy,
+            algorithm,
         },
         flags,
     ))

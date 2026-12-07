@@ -311,6 +311,12 @@ fn property_suite_120_diverse_graphs_across_all_directions() {
             } else {
                 PlacementStrategy::Balanced
             },
+            layering_strategy: if case % 7 == 0 {
+                orthel_core::LayeringStrategy::LongestPath
+            } else {
+                orthel_core::LayeringStrategy::NetworkSimplex
+            },
+            algorithm: orthel_core::LayoutAlgorithm::Layered,
         };
 
         let first = layout(&graph, &opts).expect("random graph layout should succeed");

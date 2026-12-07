@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * Automated Performance, Quality & Mental-Map Churn Benchmark Harness for `orthel`.
+ * Automated Performance, Quality, Scaling (up to 2,000 nodes), & Mental-Map Benchmark Harness for `orthel`.
  *
  * Measures:
  * 1. WASM binary size (Raw & Gzipped) + cold WebAssembly compile/instantiate latency.
- * 2. End-to-end TS -> OTHL v1 -> WASM -> TS layout latency across 10 / 50 / 200 / 500 nodes.
- * 3. Layout quality metrics (crossings, total orthogonal bends, total edge length).
- * 4. Mental-Map incremental churn (`stabilityWeight: 0.0` vs `0.80`) on a 50-node workflow edit.
+ * 2. End-to-end TS -> OTHL v1 -> WASM -> TS latency across 10 / 50 / 200 / 500 / 1,000 / 2,000 nodes.
+ * 3. Side-by-side Network Simplex vs Longest Path layering quality (crossings, bends, edge length).
+ * 4. Multi-algorithm 1,000-node latency (`layered`, `tree`, `force`).
+ * 5. Mental-Map incremental churn (`stabilityWeight: 0.0` vs `0.80`) on a 50-node workflow edit.
  */
 
 import "../../scripts/ts-test-loader.mjs";
@@ -89,14 +90,14 @@ console.log(
 );
 console.log(`Cold Compile  : ${coldInitMs.toFixed(2)} ms\n`);
 
+console.log("=== Layered (Network Simplex) Scaling: 10 -> 2,000 Nodes ===");
 console.log("| Nodes | Edges | Avg Time (ms) | Layers | Crossings | Total Bends | Edge Length |");
 console.log("|------:|------:|--------------:|-------:|----------:|------------:|------------:|");
 
-for (const n of [10, 50, 200, 500]) {
+for (const n of [10, 50, 200, 500, 1000, 2000]) {
   const graph = generateLayeredWorkflow(n, 1000 + n);
-  // Warmup
   const sample = engine.layout(graph, { direction: "right" });
-  const runs = n <= 50 ? 20 : n <= 200 ? 10 : 5;
+  const runs = n <= 50 ? 20 : n <= 200 ? 10 : n <= 500 ? 5 : 3;
   const start = performance.now();
   for (let r = 0; r < runs; r++) {
     engine.layout(graph, { direction: "right" });
@@ -112,6 +113,47 @@ for (const n of [10, 50, 200, 500]) {
     ).padStart(9)} | ${String(bends).padStart(11)} | ${totalLength.toFixed(0).padStart(11)} |`,
   );
 }
+
+// Side-by-side Layering Strategy Comparison on 500-node graph
+const g500 = generateLayeredWorkflow(500, 1500);
+const tLp0 = performance.now();
+const resLp = engine.layout(g500, { direction: "right", layeringStrategy: "longestPath" });
+const lpMs = performance.now() - tLp0;
+const mLp = measureEdgeMetrics(resLp);
+
+const tNs0 = performance.now();
+const resNs = engine.layout(g500, { direction: "right", layeringStrategy: "networkSimplex" });
+const nsMs = performance.now() - tNs0;
+const mNs = measureEdgeMetrics(resNs);
+
+console.log("\n=== Layering Strategy Comparison (500 nodes / 744 edges) ===");
+console.log(
+  `LongestPath    : ${lpMs.toFixed(2)} ms | crossings=${resLp.metrics.crossings} | bends=${mLp.bends} | edgeLength=${mLp.totalLength.toFixed(0)}`,
+);
+console.log(
+  `NetworkSimplex : ${nsMs.toFixed(2)} ms | crossings=${resNs.metrics.crossings} | bends=${mNs.bends} | edgeLength=${mNs.totalLength.toFixed(0)}`,
+);
+
+// Multi-Algorithm 1,000-node Comparison
+const g1000 = generateLayeredWorkflow(1000, 2000);
+console.log("\n=== Multi-Algorithm 1,000-Node Latency ===");
+for (const algorithm of ["layered", "tree", "force"]) {
+  engine.layout(g1000, { direction: "right", algorithm }); // warmup
+  const ts = performance.now();
+  const out = engine.layout(g1000, { direction: "right", algorithm });
+  const ms = performance.now() - ts;
+  console.log(
+    `${algorithm.padEnd(8)} : ${ms.toFixed(2)} ms | canvas=${out.width.toFixed(0)}x${out.height.toFixed(0)} | nodes=${out.nodes.length} | edges=${out.edges.length}`,
+  );
+}
+
+// 100-iteration WASM Allocator Stability Check
+const g50 = generateLayeredWorkflow(50, 3030);
+for (let i = 0; i < 100; i++) {
+  engine.layout(g50, { direction: "right" });
+}
+console.log("\n=== Allocator Stability ===");
+console.log("100 consecutive 50-node WASM layouts completed cleanly with zero traps.");
 
 // Mental-Map Incremental Churn Comparison on a 50-node graph
 const base50 = generateLayeredWorkflow(50, 2026);

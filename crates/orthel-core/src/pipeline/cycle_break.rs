@@ -1,7 +1,8 @@
 //! Stage 1: Clean-room Greedy Feedback Arc Set cycle breaking.
 //!
 //! Based on Eades, Lin, & Smyth (1993), "A Fast and Effective Heuristic for the
-//! Feedback Arc Set Problem" (Information Processing Letters).
+//! Feedback Arc Set Problem" (Information Processing Letters), using `O(V + E)`
+//! sink/source queues for linear-time DAG peeling on 1,000+ node graphs.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -47,25 +48,52 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
     let mut left_seq = Vec::with_capacity(node_count);
     let mut right_seq = Vec::with_capacity(node_count);
 
-    while remaining > 0 {
-        peel_sinks(
-            node_count,
-            &in_adj,
-            &mut out_deg,
-            &mut active,
-            &mut remaining,
-            &mut right_seq,
-        );
-        peel_sources(
-            node_count,
-            &out_adj,
-            &mut in_deg,
-            &mut active,
-            &mut remaining,
-            &mut left_seq,
-        );
+    let mut sinks: Vec<usize> = Vec::new();
+    let mut sources: Vec<usize> = Vec::new();
+    for u in 0..node_count {
+        if out_deg[u] == 0 {
+            sinks.push(u);
+        } else if in_deg[u] == 0 {
+            sources.push(u);
+        }
+    }
 
-        if remaining > 0 {
+    while remaining > 0 {
+        while let Some(u) = sinks.pop() {
+            if !active[u] || out_deg[u] != 0 {
+                continue;
+            }
+            active[u] = false;
+            remaining -= 1;
+            right_seq.push(u);
+            for &pred in &in_adj[u] {
+                if active[pred] {
+                    out_deg[pred] -= 1;
+                    if out_deg[pred] == 0 {
+                        sinks.push(pred);
+                    }
+                }
+            }
+        }
+
+        while let Some(u) = sources.pop() {
+            if !active[u] || in_deg[u] != 0 {
+                continue;
+            }
+            active[u] = false;
+            remaining -= 1;
+            left_seq.push(u);
+            for &succ in &out_adj[u] {
+                if active[succ] {
+                    in_deg[succ] -= 1;
+                    if in_deg[succ] == 0 {
+                        sources.push(succ);
+                    }
+                }
+            }
+        }
+
+        if remaining > 0 && sinks.is_empty() && sources.is_empty() {
             let best_u = pick_max_net_outflow(node_count, &active, &out_deg, &in_deg);
             active[best_u] = false;
             remaining -= 1;
@@ -73,11 +101,17 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
             for &succ in &out_adj[best_u] {
                 if active[succ] {
                     in_deg[succ] -= 1;
+                    if in_deg[succ] == 0 {
+                        sources.push(succ);
+                    }
                 }
             }
             for &pred in &in_adj[best_u] {
                 if active[pred] {
                     out_deg[pred] -= 1;
+                    if out_deg[pred] == 0 {
+                        sinks.push(pred);
+                    }
                 }
             }
         }
@@ -92,60 +126,6 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
     }
 
     orient_edges(edges, &rank)
-}
-
-fn peel_sinks(
-    node_count: usize,
-    in_adj: &[Vec<usize>],
-    out_deg: &mut [usize],
-    active: &mut [bool],
-    remaining: &mut usize,
-    right_seq: &mut Vec<usize>,
-) {
-    let mut progressed = true;
-    while progressed {
-        progressed = false;
-        for u in 0..node_count {
-            if active[u] && out_deg[u] == 0 {
-                active[u] = false;
-                *remaining -= 1;
-                right_seq.push(u);
-                for &pred in &in_adj[u] {
-                    if active[pred] {
-                        out_deg[pred] -= 1;
-                    }
-                }
-                progressed = true;
-            }
-        }
-    }
-}
-
-fn peel_sources(
-    node_count: usize,
-    out_adj: &[Vec<usize>],
-    in_deg: &mut [usize],
-    active: &mut [bool],
-    remaining: &mut usize,
-    left_seq: &mut Vec<usize>,
-) {
-    let mut progressed = true;
-    while progressed {
-        progressed = false;
-        for u in 0..node_count {
-            if active[u] && in_deg[u] == 0 {
-                active[u] = false;
-                *remaining -= 1;
-                left_seq.push(u);
-                for &succ in &out_adj[u] {
-                    if active[succ] {
-                        in_deg[succ] -= 1;
-                    }
-                }
-                progressed = true;
-            }
-        }
-    }
 }
 
 /// Pick the active node maximizing `out_deg[u] - in_deg[u]` without signed wrapping.
@@ -164,7 +144,6 @@ fn pick_max_net_outflow(
         if !active[u] {
             continue;
         }
-        // Compare (out_u - in_u) > (best_out - best_in) as out_u + best_in > best_out + in_u
         if !has_best || out_deg[u] + best_in > best_out + in_deg[u] {
             best_u = u;
             best_out = out_deg[u];

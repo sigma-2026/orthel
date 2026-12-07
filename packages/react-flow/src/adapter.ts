@@ -1,6 +1,7 @@
 import {
   edgeMidpoint,
   pointsToSvgPath,
+  type GroupBounds,
   type OrthelEdge,
   type OrthelGraph,
   type OrthelGroup,
@@ -31,6 +32,36 @@ export interface FlowGraphTranslation {
   parentGroupIds: Map<string, number>;
   /** Maps index in `graph.edges` -> original index in `flowEdges`. */
   edgeOriginalIndices: number[];
+  /** Maps original edge index -> `{ srcGroupId?, tgtGroupId? }` for container-endpoint edges. */
+  edgeContainerEndpoints: Map<number, { srcGroupId?: number; tgtGroupId?: number }>;
+}
+
+function clipPolylineToGroupBorder(pts: Point[], isStart: boolean, box: GroupBounds): Point[] {
+  if (pts.length < 2) return pts;
+  const out = pts.map((p) => ({ ...p }));
+  const inside = (p: Point) =>
+    p.x >= box.x - 0.5 &&
+    p.x <= box.x + box.width + 0.5 &&
+    p.y >= box.y - 0.5 &&
+    p.y <= box.y + box.height + 0.5;
+  const ordered = isStart ? out : [...out].reverse();
+  let cutIdx = 0;
+  while (cutIdx + 1 < ordered.length && inside(ordered[cutIdx]!)) {
+    if (!inside(ordered[cutIdx + 1]!)) break;
+    cutIdx++;
+  }
+  const a = ordered[cutIdx]!;
+  const b = ordered[Math.min(cutIdx + 1, ordered.length - 1)]!;
+  let clipped: Point;
+  if (Math.abs(a.y - b.y) < 1e-2) {
+    const x = b.x >= a.x ? box.x + box.width : box.x;
+    clipped = { x, y: Math.min(Math.max(a.y, box.y), box.y + box.height) };
+  } else {
+    const y = b.y >= a.y ? box.y + box.height : box.y;
+    clipped = { x: Math.min(Math.max(a.x, box.x), box.x + box.width), y };
+  }
+  const trimmed = [clipped, ...ordered.slice(cutIdx + 1)];
+  return isStart ? trimmed : trimmed.reverse();
 }
 
 function defaultHandleSide(
@@ -146,20 +177,48 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     });
   }
 
+  // Map each container node ID -> first descendant leaf Orthel index for container-endpoint edges.
+  const parentOfContainer = new Map<string, string>();
+  for (const fn of flowNodes) {
+    if (containerNodeIds.has(fn.id) && fn.parentId) {
+      parentOfContainer.set(fn.id, fn.parentId);
+    }
+  }
+  const firstLeafByContainerId = new Map<string, number>();
+  for (let i = 0; i < flowNodes.length; i++) {
+    const orthelIdx = flowToOrthelNodeIndex[i];
+    if (orthelIdx === undefined) continue;
+    let cur = flowNodes[i]!.parentId;
+    while (cur) {
+      if (!firstLeafByContainerId.has(cur)) firstLeafByContainerId.set(cur, orthelIdx);
+      cur = parentOfContainer.get(cur);
+    }
+  }
+
   const edges: OrthelEdge[] = [];
   const edgeOriginalIndices: number[] = [];
+  const edgeContainerEndpoints = new Map<number, { srcGroupId?: number; tgtGroupId?: number }>();
   for (let i = 0; i < flowEdges.length; i++) {
     const fe = flowEdges[i]!;
-    const src = indexByStrId.get(fe.source);
-    const tgt = indexByStrId.get(fe.target);
+    const srcGroupId = containerNodeIds.has(fe.source) ? groupIdMap.get(fe.source) : undefined;
+    const tgtGroupId = containerNodeIds.has(fe.target) ? groupIdMap.get(fe.target) : undefined;
+    const src = indexByStrId.get(fe.source) ?? firstLeafByContainerId.get(fe.source);
+    const tgt = indexByStrId.get(fe.target) ?? firstLeafByContainerId.get(fe.target);
     if (src === undefined || tgt === undefined) continue;
 
+    if (srcGroupId !== undefined || tgtGroupId !== undefined) {
+      edgeContainerEndpoints.set(i, {
+        ...(srcGroupId !== undefined ? { srcGroupId } : {}),
+        ...(tgtGroupId !== undefined ? { tgtGroupId } : {}),
+      });
+    }
+
     const sourcePort =
-      fe.sourceHandle != null && fe.sourceHandle !== ""
+      srcGroupId === undefined && fe.sourceHandle != null && fe.sourceHandle !== ""
         ? registerPort(src, fe.sourceHandle, defaultHandleSide("source", options.direction))
         : undefined;
     const targetPort =
-      fe.targetHandle != null && fe.targetHandle !== ""
+      tgtGroupId === undefined && fe.targetHandle != null && fe.targetHandle !== ""
         ? registerPort(tgt, fe.targetHandle, defaultHandleSide("target", options.direction))
         : undefined;
 
@@ -199,6 +258,7 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     flowToOrthelNodeIndex,
     parentGroupIds,
     edgeOriginalIndices,
+    edgeContainerEndpoints,
   };
 }
 
@@ -261,8 +321,18 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
   for (let i = 0; i < translation.edgeOriginalIndices.length; i++) {
     const origIdx = translation.edgeOriginalIndices[i]!;
     const er = result.edges[i];
+    let pts = er?.points ?? [];
+    const containerEp = translation.edgeContainerEndpoints.get(origIdx);
+    if (containerEp?.srcGroupId !== undefined) {
+      const box = groupBoundsById.get(containerEp.srcGroupId);
+      if (box) pts = clipPolylineToGroupBorder(pts, true, box);
+    }
+    if (containerEp?.tgtGroupId !== undefined) {
+      const box = groupBoundsById.get(containerEp.tgtGroupId);
+      if (box) pts = clipPolylineToGroupBorder(pts, false, box);
+    }
     routeByOriginalIndex.set(origIdx, {
-      points: er?.points ?? [],
+      points: pts,
       ...(er?.labelPos ? { labelPos: er.labelPos } : {}),
     });
   }

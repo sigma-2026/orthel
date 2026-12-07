@@ -2,6 +2,30 @@
 
 use crate::geom::Direction;
 
+/// High-level layout algorithm selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum LayoutAlgorithm {
+    /// Clean-room 5-stage orthogonal layered layout (default).
+    #[default]
+    Layered = 0,
+    /// Linear-time tidy orthogonal tree layout (Reingold–Tilford / Buchheim 2002).
+    Tree = 1,
+    /// Damped Fruchterman–Reingold force-directed layout with overlap removal and orthogonal routing.
+    Force = 2,
+}
+
+/// Stage 2 layer assignment strategy (used when `algorithm == LayoutAlgorithm::Layered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum LayeringStrategy {
+    /// Optimal total edge-span minimization via Network Simplex (Gansner et al. 1993) — default.
+    #[default]
+    NetworkSimplex = 0,
+    /// Fast Kahn longest-path layering with source span tightening.
+    LongestPath = 1,
+}
+
 /// Stage 4 coordinate assignment strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -35,6 +59,10 @@ pub struct LayoutOptions {
     pub crossing_sweeps: u32,
     /// Coordinate assignment strategy used by [`crate::layout`].
     pub placement_strategy: PlacementStrategy,
+    /// Layer assignment strategy used by [`crate::layout`] in layered mode.
+    pub layering_strategy: LayeringStrategy,
+    /// High-level layout algorithm used by [`crate::layout`].
+    pub algorithm: LayoutAlgorithm,
 }
 
 impl Default for LayoutOptions {
@@ -49,6 +77,8 @@ impl Default for LayoutOptions {
             stability_weight: 0.65,
             crossing_sweeps: 8,
             placement_strategy: PlacementStrategy::Balanced,
+            layering_strategy: LayeringStrategy::NetworkSimplex,
+            algorithm: LayoutAlgorithm::Layered,
         }
     }
 }
@@ -94,6 +124,20 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_placement_strategy(mut self, strategy: PlacementStrategy) -> Self {
         self.placement_strategy = strategy;
+        self
+    }
+
+    /// Set the Stage 2 layering strategy (`NetworkSimplex` vs `LongestPath`).
+    #[must_use]
+    pub const fn with_layering_strategy(mut self, strategy: LayeringStrategy) -> Self {
+        self.layering_strategy = strategy;
+        self
+    }
+
+    /// Set the high-level layout algorithm (`Layered`, `Tree`, or `Force`).
+    #[must_use]
+    pub const fn with_algorithm(mut self, algorithm: LayoutAlgorithm) -> Self {
+        self.algorithm = algorithm;
         self
     }
 }

@@ -1,5 +1,6 @@
 import type {
   AsyncLayoutRunner,
+  GroupBounds,
   LayoutRunner,
   OrthelEdge,
   OrthelGraph,
@@ -8,6 +9,7 @@ import type {
   OrthelOptions,
   OrthelPort,
   OrthelResult,
+  Point,
 } from "orthel";
 import {
   mapElkOptions,
@@ -29,6 +31,38 @@ export interface ElkTranslation {
   allRawEdges: ElkCompatEdge[];
   /** Maps index in `graph.edges` -> index in `allRawEdges`. */
   edgeOriginalIndices: number[];
+  /** Maps raw edge index -> `{ srcGroupId?, tgtGroupId? }` when endpoint references a compound container. */
+  edgeContainerEndpoints: Map<number, { srcGroupId?: number; tgtGroupId?: number }>;
+}
+
+/** Clip the start or end point of an orthogonal polyline onto the outer border of `box`. */
+function clipPolylineToBoxBorder(pts: Point[], isStart: boolean, box: GroupBounds): Point[] {
+  if (pts.length < 2) return pts;
+  const out = pts.map((p) => ({ ...p }));
+  const inside = (p: Point) =>
+    p.x >= box.x - 0.5 &&
+    p.x <= box.x + box.width + 0.5 &&
+    p.y >= box.y - 0.5 &&
+    p.y <= box.y + box.height + 0.5;
+
+  const ordered = isStart ? out : [...out].reverse();
+  let cutIdx = 0;
+  while (cutIdx + 1 < ordered.length && inside(ordered[cutIdx]!)) {
+    if (!inside(ordered[cutIdx + 1]!)) break;
+    cutIdx++;
+  }
+  const a = ordered[cutIdx]!;
+  const b = ordered[Math.min(cutIdx + 1, ordered.length - 1)]!;
+  let clipped: Point;
+  if (Math.abs(a.y - b.y) < 1e-2) {
+    const x = b.x >= a.x ? box.x + box.width : box.x;
+    clipped = { x, y: Math.min(Math.max(a.y, box.y), box.y + box.height) };
+  } else {
+    const y = b.y >= a.y ? box.y + box.height : box.y;
+    clipped = { x: Math.min(Math.max(a.x, box.x), box.x + box.width), y };
+  }
+  const trimmed = [clipped, ...ordered.slice(cutIdx + 1)];
+  return isStart ? trimmed : trimmed.reverse();
 }
 
 /**
@@ -46,7 +80,9 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
   const allRawEdges: ElkCompatEdge[] = [];
   let nextGroupId = 1;
 
-  const registerLeaf = (child: ElkCompatNode, groupId?: number): void => {
+  const firstLeafByContainerId = new Map<string, number>();
+
+  const registerLeaf = (child: ElkCompatNode, groupId?: number): number => {
     const nodeIndex = nodes.length;
     nodeIndexById.set(child.id, nodeIndex);
     nodes.push({
@@ -72,9 +108,11 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
         });
       }
     }
+    return nodeIndex;
   };
 
-  const visitChildren = (children: readonly ElkCompatNode[], parentGroup?: number): void => {
+  const visitChildren = (children: readonly ElkCompatNode[], parentGroup?: number): number | undefined => {
+    let firstLeaf: number | undefined;
     for (const child of children) {
       if (child.children && child.children.length > 0) {
         const gid = nextGroupId++;
@@ -83,14 +121,20 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
           id: gid,
           ...(parentGroup !== undefined ? { parentGroup } : {}),
         });
-        visitChildren(child.children, gid);
+        const nestedFirst = visitChildren(child.children, gid);
+        if (nestedFirst !== undefined) {
+          firstLeafByContainerId.set(child.id, nestedFirst);
+          if (firstLeaf === undefined) firstLeaf = nestedFirst;
+        }
         if (child.edges) {
           allRawEdges.push(...child.edges);
         }
       } else {
-        registerLeaf(child, parentGroup);
+        const idx = registerLeaf(child, parentGroup);
+        if (firstLeaf === undefined) firstLeaf = idx;
       }
     }
+    return firstLeaf;
   };
 
   visitChildren(root.children ?? []);
@@ -101,6 +145,7 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
 
   const edges: OrthelEdge[] = [];
   const edgeOriginalIndices: number[] = [];
+  const edgeContainerEndpoints = new Map<number, { srcGroupId?: number; tgtGroupId?: number }>();
 
   for (let i = 0; i < allRawEdges.length; i++) {
     const edge = allRawEdges[i]!;
@@ -110,9 +155,20 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
 
     const srcPort = portIndexById.get(srcId);
     const tgtPort = portIndexById.get(tgtId);
-    const sourceNode = srcPort?.nodeIndex ?? nodeIndexById.get(srcId);
-    const targetNode = tgtPort?.nodeIndex ?? nodeIndexById.get(tgtId);
+    const srcGroupId = groupIdByContainerId.get(srcId);
+    const tgtGroupId = groupIdByContainerId.get(tgtId);
+    const sourceNode =
+      srcPort?.nodeIndex ?? nodeIndexById.get(srcId) ?? firstLeafByContainerId.get(srcId);
+    const targetNode =
+      tgtPort?.nodeIndex ?? nodeIndexById.get(tgtId) ?? firstLeafByContainerId.get(tgtId);
     if (sourceNode === undefined || targetNode === undefined) continue;
+
+    if (srcGroupId !== undefined || tgtGroupId !== undefined) {
+      edgeContainerEndpoints.set(i, {
+        ...(srcGroupId !== undefined ? { srcGroupId } : {}),
+        ...(tgtGroupId !== undefined ? { tgtGroupId } : {}),
+      });
+    }
 
     const firstLabel = edge.labels?.[0];
     const labelWidth = firstLabel?.width;
@@ -144,6 +200,7 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
     portIndexById,
     allRawEdges,
     edgeOriginalIndices,
+    edgeContainerEndpoints,
   };
 }
 
@@ -158,20 +215,34 @@ export function applyElkResult(
 ): ElkCompatNode {
   const groupBoundsById = new Map(result.groups.map((g) => [g.groupId, g]));
 
-  const routeByEdgeRef = new Map<ElkCompatEdge, (typeof result.edges)[number]>();
+  const routeByEdgeRef = new Map<
+    ElkCompatEdge,
+    { route: (typeof result.edges)[number]; origIdx: number }
+  >();
   for (let i = 0; i < translation.edgeOriginalIndices.length; i++) {
     const origIdx = translation.edgeOriginalIndices[i]!;
     const rawEdge = translation.allRawEdges[origIdx];
     const route = result.edges[i];
     if (rawEdge && route) {
-      routeByEdgeRef.set(rawEdge, route);
+      routeByEdgeRef.set(rawEdge, { route, origIdx });
     }
   }
 
   const mapEdge = (edge: ElkCompatEdge, offsetX = 0, offsetY = 0): ElkCompatEdge => {
-    const route = routeByEdgeRef.get(edge);
-    if (!route || route.points.length < 2) return edge;
-    const pts = route.points.map((p) => ({ x: p.x - offsetX, y: p.y - offsetY }));
+    const entry = routeByEdgeRef.get(edge);
+    if (!entry || entry.route.points.length < 2) return edge;
+    const { route, origIdx } = entry;
+    let worldPts = route.points;
+    const containerEp = translation.edgeContainerEndpoints.get(origIdx);
+    if (containerEp?.srcGroupId !== undefined) {
+      const box = groupBoundsById.get(containerEp.srcGroupId);
+      if (box) worldPts = clipPolylineToBoxBorder(worldPts, true, box);
+    }
+    if (containerEp?.tgtGroupId !== undefined) {
+      const box = groupBoundsById.get(containerEp.tgtGroupId);
+      if (box) worldPts = clipPolylineToBoxBorder(worldPts, false, box);
+    }
+    const pts = worldPts.map((p) => ({ x: p.x - offsetX, y: p.y - offsetY }));
     const startPoint = pts[0]!;
     const endPoint = pts[pts.length - 1]!;
     const bendPoints = pts.slice(1, -1);

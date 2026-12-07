@@ -44,3 +44,19 @@ $$\text{Mean Displacement} = \frac{1}{|V_{\text{prev}}|} \sum_{v \in V_{\text{pr
 
 - Compares `orthel` (with `previousLayout` + `stabilityWeight = 0.65`) against stateless full-recompute engines (`elkjs`, `@openedges/elk-layout`).
 - Reported directly in `LayoutResult.metrics.meanDisplacement`.
+
+## 4. Ultra-Large Graph Scaling & Network Simplex Impact (`pnpm run bench`)
+
+Measured end-to-end (TS -> `OTHL` v1 -> `orthel.wasm` 88.95 KB raw / 39.31 KB gzip -> TS):
+
+| Nodes | Edges | Avg Time (ms) | Layers | Crossings | Total Bends | Total Edge Length |
+|------:|------:|--------------:|-------:|----------:|------------:|------------------:|
+|    10 |    13 |          0.08 |      6 |         0 |          24 |             1,948 |
+|    50 |    76 |          0.46 |     17 |        13 |         172 |            18,682 |
+|   200 |   298 |          1.92 |     69 |        57 |         650 |            71,502 |
+|   500 |   744 |          7.09 |    177 |       113 |        1570 |           184,337 |
+| 1,000 | 1,510 |         23.80 |    356 |       254 |        3232 |           401,830 |
+| 2,000 | 2,988 |         79.23 |    743 |       408 |        6380 |           851,104 |
+
+- **Network Simplex vs Longest Path (500 nodes / 744 edges)**: Crossings drop from `583` -> **`113` (-80.6%)**; total edge length drops from `1,662,851 px` -> **`184,337 px` (-88.9%)**.
+- **Multi-Algorithm 1,000-Node Latency**: `tree` **9.22 ms**, `layered` **22.36 ms**, `force` **129.86 ms**.

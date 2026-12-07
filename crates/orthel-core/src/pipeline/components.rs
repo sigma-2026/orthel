@@ -5,7 +5,6 @@
 //! stretching unrelated nodes across layers. Nodes sharing a `group_id` are kept
 //! in the same component so lightweight group boxes never tear apart.
 
-use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -50,22 +49,26 @@ pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
 
     let mut visited = vec![false; n];
     let mut components: Vec<Vec<usize>> = Vec::new();
-    let mut queue = VecDeque::new();
+    let mut queue: Vec<usize> = Vec::with_capacity(n);
 
     for start in 0..n {
         if visited[start] {
             continue;
         }
         visited[start] = true;
-        queue.push_back(start);
+        queue.clear();
+        queue.push(start);
+        let mut head = 0_usize;
         let mut comp = Vec::new();
 
-        while let Some(u) = queue.pop_front() {
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
             comp.push(u);
             for &v in &adj[u] {
                 if !visited[v] {
                     visited[v] = true;
-                    queue.push_back(v);
+                    queue.push(v);
                 }
             }
         }

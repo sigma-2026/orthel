@@ -1,5 +1,7 @@
 import type {
   Direction,
+  LayeringStrategy,
+  LayoutAlgorithm,
   OrthelOptions,
   PlacementStrategy,
   PortConstraint,
@@ -32,6 +34,24 @@ const PLACEMENT_MAP: Readonly<Record<string, PlacementStrategy>> = Object.freeze
   NETWORK_SIMPLEX: "balanced",
   SIMPLE: "compact",
   LINEAR_SEGMENTS: "compact",
+});
+
+const LAYERING_MAP: Readonly<Record<string, LayeringStrategy>> = Object.freeze({
+  NETWORK_SIMPLEX: "networkSimplex",
+  LONGEST_PATH: "longestPath",
+  LONGEST_PATH_SOURCE: "longestPath",
+});
+
+const ALGORITHM_MAP: Readonly<Record<string, LayoutAlgorithm>> = Object.freeze({
+  LAYERED: "layered",
+  "ORG.ECLIPSE.ELK.LAYERED": "layered",
+  MRTREE: "tree",
+  TREE: "tree",
+  "ORG.ECLIPSE.ELK.MRTREE": "tree",
+  FORCE: "force",
+  STRESS: "force",
+  "ORG.ECLIPSE.ELK.FORCE": "force",
+  "ORG.ECLIPSE.ELK.STRESS": "force",
 });
 
 export function parseNumericOption(
@@ -123,6 +143,20 @@ export function mapElkOptions(raw?: Record<string, string | number>): OrthelOpti
   const mappedPlacement = PLACEMENT_MAP[placementRaw];
   if (mappedPlacement !== undefined) {
     out.placementStrategy = mappedPlacement;
+  }
+
+  const layeringRaw = String(
+    raw["elk.layered.layering.strategy"] ?? raw["layered.layering.strategy"] ?? "",
+  ).toUpperCase();
+  const mappedLayering = LAYERING_MAP[layeringRaw];
+  if (mappedLayering !== undefined) {
+    out.layeringStrategy = mappedLayering;
+  }
+
+  const algoRaw = String(raw["elk.algorithm"] ?? raw["algorithm"] ?? "").toUpperCase();
+  const mappedAlgo = ALGORITHM_MAP[algoRaw];
+  if (mappedAlgo !== undefined) {
+    out.algorithm = mappedAlgo;
   }
 
   return out;

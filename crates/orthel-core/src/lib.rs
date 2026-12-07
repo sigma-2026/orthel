@@ -25,9 +25,9 @@ pub mod pipeline;
 
 pub use error::OrthelError;
 pub use model::{
-    Direction, Edge, EdgeRoute, Graph, Group, GroupBounds, LayoutMetrics, LayoutOptions,
-    LayoutResult, Node, NodePlacement, PlacementStrategy, Point, Port, PortConstraint,
-    PortPlacement, PortSide, PreviousLayout, PreviousNodePos,
+    Direction, Edge, EdgeRoute, Graph, Group, GroupBounds, LayeringStrategy, LayoutAlgorithm,
+    LayoutMetrics, LayoutOptions, LayoutResult, Node, NodePlacement, PlacementStrategy, Point,
+    Port, PortConstraint, PortPlacement, PortSide, PreviousLayout, PreviousNodePos,
 };
 pub use pipeline::{DefaultPipeline, LayoutPipeline};
 
@@ -40,9 +40,16 @@ pub use pipeline::{DefaultPipeline, LayoutPipeline};
 /// Returns [`OrthelError`] if node dimensions, port owners, port offsets, edge
 /// endpoints, or layout options are invalid.
 pub fn layout(graph: &Graph, options: &LayoutOptions) -> Result<LayoutResult, OrthelError> {
-    DefaultPipeline::standard()
-        .with_coordinate_assigner(pipeline::placement::StrategyPlacer(
-            options.placement_strategy,
-        ))
-        .run(graph, options)
+    match options.algorithm {
+        LayoutAlgorithm::Layered => DefaultPipeline::standard()
+            .with_layer_assigner(pipeline::layering::StrategyLayerer(
+                options.layering_strategy,
+            ))
+            .with_coordinate_assigner(pipeline::placement::StrategyPlacer(
+                options.placement_strategy,
+            ))
+            .run(graph, options),
+        LayoutAlgorithm::Tree => pipeline::alt_algos::layout_tree(graph, options),
+        LayoutAlgorithm::Force => pipeline::alt_algos::layout_force(graph, options),
+    }
 }

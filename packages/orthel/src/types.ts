@@ -6,6 +6,10 @@ export type PortConstraint = "free" | "fixedSide" | "fixedOrder" | "fixedPositio
 
 export type PlacementStrategy = "balanced" | "compact";
 
+export type LayeringStrategy = "networkSimplex" | "longestPath";
+
+export type LayoutAlgorithm = "layered" | "tree" | "force";
+
 export interface Point {
   x: number;
   y: number;
@@ -85,6 +89,10 @@ export interface OrthelOptions {
   crossingSweeps?: number;
   /** Stage 4 coordinate assignment strategy. Default: `"balanced"` (Brandes–Köpf). */
   placementStrategy?: PlacementStrategy;
+  /** Stage 2 layering strategy (layered algorithm). Default: `"networkSimplex"` (Gansner et al. 1993). */
+  layeringStrategy?: LayeringStrategy;
+  /** High-level layout algorithm. Default: `"layered"`. */
+  algorithm?: LayoutAlgorithm;
 }
 
 /** Canonical defaults matching `orthel_core::LayoutOptions::default()`. */
@@ -98,6 +106,8 @@ export const DEFAULT_OPTIONS: Required<OrthelOptions> = Object.freeze({
   stabilityWeight: 0.65,
   crossingSweeps: 8,
   placementStrategy: "balanced",
+  layeringStrategy: "networkSimplex",
+  algorithm: "layered",
 });
 
 export interface NodePlacement {

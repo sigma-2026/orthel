@@ -5,10 +5,16 @@
 //! and universally compatible with Browsers, Web Workers, Cloudflare Workers,
 //! Deno, Bun, and Node.js without requiring `simd128` or Reference Types.
 
+#![cfg_attr(target_arch = "wasm32", no_std)]
 #![allow(unsafe_code)]
 
+extern crate alloc;
+
+#[cfg(target_arch = "wasm32")]
+mod alloc_wasm;
 mod state;
 
+use alloc::vec::Vec;
 use core::slice;
 
 use state::ResultStore;

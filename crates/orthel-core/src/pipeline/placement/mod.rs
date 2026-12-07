@@ -9,7 +9,7 @@
 mod brandes_kopf;
 pub(crate) mod groups;
 mod nodes;
-mod ports;
+pub(crate) mod ports;
 
 pub use brandes_kopf::BrandesKopfPlacer;
 pub use nodes::CompactAlignedPlacer;

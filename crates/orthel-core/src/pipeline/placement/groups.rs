@@ -109,7 +109,7 @@ pub(crate) fn group_boundary_count(groups: &[Group], ga: Option<u32>, gb: Option
 
 /// Compute deterministic bottom-up padded bounding boxes for all non-empty groups
 /// (including ancestor containers that enclose nested child groups).
-pub(super) fn compute_group_bounds(
+pub(crate) fn compute_group_bounds(
     graph: &Graph,
     placed_nodes: &[NodePlacement],
     group_padding: f32,

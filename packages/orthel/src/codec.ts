@@ -1,9 +1,12 @@
 import { OrthelError } from "./errors.js";
 import {
   DIRECTION_TO_U32,
+  FLAG_ALGO_FORCE,
+  FLAG_ALGO_TREE,
   FLAG_COMPACT_PLACEMENT,
   FLAG_HAS_EDGE_LABELS,
   FLAG_HAS_GROUPS,
+  FLAG_LONGEST_PATH_LAYERING,
   NONE_U32,
   OTHL_MAGIC,
   OTHL_VERSION,
@@ -150,6 +153,12 @@ export function encodeRequest(graph: OrthelGraph, options: OrthelOptions = {}): 
     (options.placementStrategy ?? DEFAULT_OPTIONS.placementStrategy) === "compact"
       ? FLAG_COMPACT_PLACEMENT
       : 0;
+  if ((options.layeringStrategy ?? DEFAULT_OPTIONS.layeringStrategy) === "longestPath") {
+    flags |= FLAG_LONGEST_PATH_LAYERING;
+  }
+  const algo = options.algorithm ?? DEFAULT_OPTIONS.algorithm;
+  if (algo === "tree") flags |= FLAG_ALGO_TREE;
+  else if (algo === "force") flags |= FLAG_ALGO_FORCE;
   if (hasGroups) flags |= FLAG_HAS_GROUPS;
   if (hasEdgeLabels) flags |= FLAG_HAS_EDGE_LABELS;
   w.u32(flags);
@@ -264,6 +273,13 @@ export function decodeRequest(bytes: Uint8Array): {
     stabilityWeight,
     crossingSweeps,
     placementStrategy: (flags & FLAG_COMPACT_PLACEMENT) !== 0 ? "compact" : "balanced",
+    layeringStrategy: (flags & FLAG_LONGEST_PATH_LAYERING) !== 0 ? "longestPath" : "networkSimplex",
+    algorithm:
+      (flags & FLAG_ALGO_TREE) !== 0
+        ? "tree"
+        : (flags & FLAG_ALGO_FORCE) !== 0
+          ? "force"
+          : "layered",
   };
 
   r.ensureBytes(nodeCount * REQ_NODE_BYTES);

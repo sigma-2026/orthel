@@ -16,7 +16,7 @@ pub(crate) mod validate;
 pub use crate::geom::{Direction, Point};
 pub use graph::{Edge, Graph, Group, Node, Port, PortConstraint, PortSide};
 pub use history::{PreviousLayout, PreviousNodePos};
-pub use options::{LayoutOptions, PlacementStrategy};
+pub use options::{LayeringStrategy, LayoutAlgorithm, LayoutOptions, PlacementStrategy};
 pub use result::{
     EdgeRoute, GroupBounds, LayoutMetrics, LayoutResult, NodePlacement, PortPlacement,
 };

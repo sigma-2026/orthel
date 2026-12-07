@@ -24,6 +24,8 @@ test("mapElkOptions translates Top-15 ELK keys including bracket padding and str
     "elk.padding": "[top=20,left=20,bottom=20,right=20]",
     "elk.layered.thoroughness": 12,
     "elk.layered.nodePlacement.strategy": "SIMPLE",
+    "elk.layered.layering.strategy": "LONGEST_PATH",
+    "elk.algorithm": "mrtree",
   });
 
   assert.deepEqual(opts, {
@@ -35,6 +37,8 @@ test("mapElkOptions translates Top-15 ELK keys including bracket padding and str
     groupPadding: 20,
     crossingSweeps: 12,
     placementStrategy: "compact",
+    layeringStrategy: "longestPath",
+    algorithm: "tree",
   });
 });
 
@@ -178,5 +182,57 @@ test(
     assert.ok(inner.x >= 0 && inner.y >= 0);
     assert.ok(Number.isFinite(inner.edges[0].labels[0].x));
     assert.ok(Number.isFinite(inner.edges[0].labels[0].y));
+
+    // Cross-hierarchy container-to-container edge clipped cleanly to group borders
+    const containerEdgeOut = await elk.layout({
+      id: "root",
+      layoutOptions: { "elk.direction": "RIGHT" },
+      children: [
+        {
+          id: "gA",
+          children: [{ id: "a1", width: 100, height: 40 }],
+        },
+        {
+          id: "gB",
+          children: [{ id: "b1", width: 100, height: 40 }],
+        },
+      ],
+      edges: [{ id: "e_grp", sources: ["gA"], targets: ["gB"] }],
+    });
+    const gA = containerEdgeOut.children[0];
+    const gB = containerEdgeOut.children[1];
+    const sec = containerEdgeOut.edges[0].sections[0];
+    assert.ok(sec !== undefined);
+    // Start point must lie on gA's border and end point on gB's border
+    assert.ok(Math.abs(sec.startPoint.x - (gA.x + gA.width)) < 1.0 || Math.abs(sec.startPoint.x - gA.x) < 1.0);
+    assert.ok(Math.abs(sec.endPoint.x - gB.x) < 1.0 || Math.abs(sec.endPoint.x - (gB.x + gB.width)) < 1.0);
+
+    // Multi-algorithm mapping (tree + force) via elk.algorithm
+    const treeOut = await elk.layout({
+      id: "root",
+      layoutOptions: { "elk.algorithm": "mrtree", "elk.direction": "DOWN" },
+      children: [
+        { id: "r", width: 100, height: 40 },
+        { id: "c1", width: 100, height: 40 },
+        { id: "c2", width: 100, height: 40 },
+      ],
+      edges: [
+        { id: "e1", sources: ["r"], targets: ["c1"] },
+        { id: "e2", sources: ["r"], targets: ["c2"] },
+      ],
+    });
+    assert.ok(treeOut.children[0].y < treeOut.children[1].y);
+    assert.equal(treeOut.edges[0].sections.length, 1);
+
+    const forceOut = await elk.layout({
+      id: "root",
+      layoutOptions: { "elk.algorithm": "force" },
+      children: [
+        { id: "f1", width: 100, height: 40 },
+        { id: "f2", width: 100, height: 40 },
+      ],
+      edges: [{ id: "ef", sources: ["f1"], targets: ["f2"] }],
+    });
+    assert.equal(forceOut.edges[0].sections.length, 1);
   },
 );

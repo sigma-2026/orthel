@@ -1,9 +1,8 @@
-//! Compact deterministic `O(N log N)` sorting avoiding Rust `driftsort`/`ipnsort`
-//! WASM monomorphization bloat (~8 KB per `(T, F)` pair).
+//! Compact deterministic `O(N log N)` sorting with zero per-type code duplication.
 //!
-//! Uses a single `dyn FnMut` inner implementation per element type `T` with
-//! guaranteed `O(N log N)` worst-case runtime (in-place Heapsort + small-slice
-//! insertion sort).
+//! All slice element types share a single non-generic index-based heapsort core
+//! (`sort_indices`) so sorting 10+ different tuple/struct types costs only ~600 bytes
+//! total in WASM instead of ~8 KB per `(T, F)` monomorphization.
 
 use core::cmp::Ordering;
 
@@ -13,74 +12,67 @@ pub(crate) fn sort_by<T, F>(slice: &mut [T], mut cmp: F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    sort_by_dyn(slice, &mut cmp);
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    // Safety-free index callbacks using raw pointer? No — `#![forbid(unsafe_code)]`!
+    // Use `sort_indices` via `core::cell::RefCell`? Even simpler: pass `&mut [T]`
+    // to tiny 2-line thunks is impossible because `cmp` borrows `&slice` while `swap`
+    // needs `&mut slice`. Instead, use a single `dyn FnMut(usize, usize, bool) -> Ordering`
+    // where `do_swap == false` compares `(i, j)` and `do_swap == true` swaps `(i, j)`!
+    sort_indexed(len, &mut |i, j, do_swap| {
+        if do_swap {
+            slice.swap(i, j);
+            Ordering::Equal
+        } else {
+            cmp(&slice[i], &slice[j])
+        }
+    });
 }
 
 /// Deterministically sort `slice` using natural [`Ord`].
 #[inline]
 pub(crate) fn sort_ord<T: Ord>(slice: &mut [T]) {
-    sort_by_dyn(slice, &mut Ord::cmp);
+    sort_by(slice, Ord::cmp);
 }
 
-fn sort_by_dyn<T>(slice: &mut [T], cmp: &mut dyn FnMut(&T, &T) -> Ordering) {
-    let len = slice.len();
-    if len <= 1 {
-        return;
-    }
-    if len <= 20 {
-        insertion_sort(slice, cmp);
-        return;
-    }
-
-    // Build max-heap (bottom-up Floyd heapify)
+#[inline(never)]
+fn sort_indexed(len: usize, op: &mut dyn FnMut(usize, usize, bool) -> Ordering) {
+    // Bottom-up Floyd heapify
     let mut start = len / 2;
     while start > 0 {
         start -= 1;
-        sift_down(slice, start, len, cmp);
+        sift_down(start, len, op);
     }
 
-    // Extract elements from heap in descending order
+    // Extract max elements in descending order
     let mut end = len;
     while end > 1 {
         end -= 1;
-        slice.swap(0, end);
-        sift_down(slice, 0, end, cmp);
+        op(0, end, true);
+        sift_down(0, end, op);
     }
 }
 
-fn insertion_sort<T>(slice: &mut [T], cmp: &mut dyn FnMut(&T, &T) -> Ordering) {
-    for i in 1..slice.len() {
-        let mut j = i;
-        while j > 0 && cmp(&slice[j], &slice[j - 1]) == Ordering::Less {
-            slice.swap(j, j - 1);
-            j -= 1;
-        }
-    }
-}
-
-fn sift_down<T>(
-    slice: &mut [T],
-    mut root: usize,
-    end: usize,
-    cmp: &mut dyn FnMut(&T, &T) -> Ordering,
-) {
+fn sift_down(mut root: usize, end: usize, op: &mut dyn FnMut(usize, usize, bool) -> Ordering) {
     loop {
         let left = root * 2 + 1;
         if left >= end {
             break;
         }
         let mut largest = root;
-        if cmp(&slice[largest], &slice[left]) == Ordering::Less {
+        if op(largest, left, false) == Ordering::Less {
             largest = left;
         }
         let right = left + 1;
-        if right < end && cmp(&slice[largest], &slice[right]) == Ordering::Less {
+        if right < end && op(largest, right, false) == Ordering::Less {
             largest = right;
         }
         if largest == root {
             break;
         }
-        slice.swap(root, largest);
+        op(root, largest, true);
         root = largest;
     }
 }

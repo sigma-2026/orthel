@@ -11,11 +11,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::index::sort::sort_by;
-use crate::index::SortedMap;
 use crate::model::{Direction, Graph, NodePlacement, PortConstraint, PortPlacement, PortSide};
 
 /// Resolve boundary sides and compute world anchor coordinates for every port.
-pub(super) fn place_ports(
+pub(crate) fn place_ports(
     graph: &Graph,
     placed_nodes: &[NodePlacement],
     direction: Direction,
@@ -28,7 +27,7 @@ pub(super) fn place_ports(
     // Collect connected neighbor centers per port for `Free` and `FixedSide` optimization.
     let neighbor_centers = compute_port_neighbor_centers(graph, placed_nodes);
 
-    let mut side_buckets: SortedMap<(u32, PortSide), Vec<usize>> = SortedMap::new();
+    let mut side_buckets: Vec<Vec<usize>> = vec![Vec::new(); graph.nodes.len() * 5];
     let mut resolved_sides = vec![PortSide::Auto; port_count];
 
     for (idx, port) in graph.ports.iter().enumerate() {
@@ -42,9 +41,7 @@ pub(super) fn place_ports(
             direction,
         );
         resolved_sides[idx] = side;
-        side_buckets
-            .entry_or_insert_with((port.node_index, side), Vec::new)
-            .push(idx);
+        side_buckets[(port.node_index as usize) * 5 + (side as usize)].push(idx);
     }
 
     // Sort each `(node, side)` bucket according to the owning node's `PortConstraint`.
@@ -59,9 +56,14 @@ pub(super) fn place_ports(
         port_count
     ];
 
-    for ((node_idx, side), mut bucket) in side_buckets.into_vec() {
-        let node_model = &graph.nodes[node_idx as usize];
-        let np = &placed_nodes[node_idx as usize];
+    for (key, mut bucket) in side_buckets.into_iter().enumerate() {
+        if bucket.is_empty() {
+            continue;
+        }
+        let node_idx = key / 5;
+        let side = PortSide::from_u8((key % 5) as u8).unwrap_or(PortSide::Auto);
+        let node_model = &graph.nodes[node_idx];
+        let np = &placed_nodes[node_idx];
         let constraint = node_model.port_constraint;
 
         match constraint {

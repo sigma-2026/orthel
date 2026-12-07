@@ -15,6 +15,12 @@ pub const FLAG_COMPACT_PLACEMENT: u32 = 1 << 0;
 pub const FLAG_HAS_GROUPS: u32 = 1 << 1;
 /// Option flag bit 2: request includes trailing per-edge label dimensions section.
 pub const FLAG_HAS_EDGE_LABELS: u32 = 1 << 2;
+/// Option flag bit 3: select `LayeringStrategy::LongestPath` instead of `NetworkSimplex`.
+pub const FLAG_LONGEST_PATH_LAYERING: u32 = 1 << 3;
+/// Option flag bit 4: select `LayoutAlgorithm::Tree`.
+pub const FLAG_ALGO_TREE: u32 = 1 << 4;
+/// Option flag bit 5: select `LayoutAlgorithm::Force`.
+pub const FLAG_ALGO_FORCE: u32 = 1 << 5;
 
 /// Response edge flag bit 0: edge was temporarily reversed during cycle breaking.
 pub const RESP_EDGE_FLAG_REVERSED: u32 = 1 << 0;
