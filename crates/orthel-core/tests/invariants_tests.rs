@@ -6,8 +6,8 @@
 //! dependencies) and asserts core mathematical invariants on every single output.
 
 use orthel_core::{
-    layout, Direction, Edge, Graph, Group, LayoutOptions, LayoutResult, Node, PlacementStrategy,
-    Port, PortConstraint, PortSide, PreviousLayout, PreviousNodePos,
+    layout, Direction, Edge, Graph, Group, LayoutAlgorithm, LayoutOptions, LayoutResult, Node,
+    PlacementStrategy, Port, PortConstraint, PortSide, PreviousLayout, PreviousNodePos,
 };
 
 struct Rng(u64);
@@ -381,6 +381,53 @@ fn degenerate_edge_cases_never_panic() {
         assert_layout_invariants(g, &res, &opts);
         for e in &res.edges {
             assert!(!e.points.is_empty());
+        }
+    }
+}
+
+#[test]
+fn force_and_tree_fuzz_zero_overlaps_across_80_random_graphs() {
+    let mut rng = Rng::new(0x54F0_C3A1_9B22_7711);
+
+    for case in 0..80 {
+        // Explicitly cover dense 54-node and variable-width heterogeneous graphs.
+        let n = match case % 5 {
+            0 => 54,
+            1 => 2 + rng.range_usize(20),
+            2 => 30 + rng.range_usize(40),
+            3 => 64,
+            _ => 80 + rng.range_usize(30),
+        };
+        let e = rng.range_usize(n * 2 + 1);
+        let graph = generate_random_graph(&mut rng, n, e);
+
+        for algo in [LayoutAlgorithm::Force, LayoutAlgorithm::Tree] {
+            let opts = LayoutOptions::default().with_algorithm(algo);
+            let res = layout(&graph, &opts).expect("alt algorithm layout must succeed");
+            assert_eq!(res.nodes.len(), graph.nodes.len());
+
+            // Strict zero pairwise node overlaps across every Force & Tree output.
+            for (i, a) in res.nodes.iter().enumerate() {
+                assert!(a.x.is_finite() && a.y.is_finite());
+                for b in res.nodes.iter().skip(i + 1) {
+                    let sep_x = a.x + a.width <= b.x + 1e-2 || b.x + b.width <= a.x + 1e-2;
+                    let sep_y = a.y + a.height <= b.y + 1e-2 || b.y + b.height <= a.y + 1e-2;
+                    assert!(
+                        sep_x || sep_y,
+                        "{algo:?} case={case} (n={n}) overlap between id={} ({a:?}) and id={} ({b:?})",
+                        a.id,
+                        b.id
+                    );
+                }
+            }
+            for edge in &res.edges {
+                assert!(edge.points.len() >= 2);
+                for seg in edge.points.windows(2) {
+                    let dx = (seg[0].x - seg[1].x).abs();
+                    let dy = (seg[0].y - seg[1].y).abs();
+                    assert!(dx < 1e-2 || dy < 1e-2, "{algo:?} diagonal segment");
+                }
+            }
         }
     }
 }

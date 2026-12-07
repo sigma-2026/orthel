@@ -158,10 +158,12 @@ pub fn decode_request(bytes: &[u8]) -> Result<(Graph, LayoutOptions), AbiError> 
         return Err(AbiError::UnsupportedVersion(version));
     }
 
-    let node_count = r.read_u32()? as usize;
-    let port_count = r.read_u32()? as usize;
-    let edge_count = r.read_u32()? as usize;
-    let prev_count = r.read_u32()? as usize;
+    // Verify remaining header + options bytes upfront so field reads need no per-word EOF branches.
+    r.ensure_records(1, (REQ_HEADER_BYTES - 8) + REQ_OPTIONS_BYTES)?;
+    let node_count = r.next_u32() as usize;
+    let port_count = r.next_u32() as usize;
+    let edge_count = r.next_u32() as usize;
+    let prev_count = r.next_u32() as usize;
 
     let (options, flags) = decode_options(&mut r)?;
 
@@ -180,7 +182,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(Graph, LayoutOptions), AbiError> 
     r.ensure_records(edge_count, REQ_EDGE_BYTES)?;
     let mut edges = Vec::with_capacity(edge_count);
     for _ in 0..edge_count {
-        edges.push(decode_edge(&mut r)?);
+        edges.push(decode_edge(&mut r));
     }
 
     let previous_layout = if prev_count == 0 {
@@ -190,11 +192,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<(Graph, LayoutOptions), AbiError> 
         let mut prev_nodes = Vec::with_capacity(prev_count);
         for _ in 0..prev_count {
             prev_nodes.push(PreviousNodePos {
-                node_id: r.read_u32()?,
-                x: r.read_f32()?,
-                y: r.read_f32()?,
-                layer: r.read_u32()?,
-                order: r.read_u32()?,
+                node_id: r.next_u32(),
+                x: r.next_f32(),
+                y: r.next_f32(),
+                layer: r.next_u32(),
+                order: r.next_u32(),
             });
         }
         Some(PreviousLayout { nodes: prev_nodes })
@@ -205,8 +207,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(Graph, LayoutOptions), AbiError> 
         r.ensure_records(group_count, REQ_GROUP_BYTES)?;
         let mut gs = Vec::with_capacity(group_count);
         for _ in 0..group_count {
-            let id = r.read_u32()?;
-            let parent_raw = r.read_u32()?;
+            let id = r.next_u32();
+            let parent_raw = r.next_u32();
             gs.push(Group {
                 id,
                 parent_group: (parent_raw != NONE_U32).then_some(parent_raw),
@@ -220,8 +222,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(Graph, LayoutOptions), AbiError> 
     if (flags & FLAG_HAS_EDGE_LABELS) != 0 {
         r.ensure_records(edge_count, REQ_EDGE_LABEL_BYTES)?;
         for edge in &mut edges {
-            edge.label_width = r.read_f32()?;
-            edge.label_height = r.read_f32()?;
+            edge.label_width = r.next_f32();
+            edge.label_height = r.next_f32();
         }
     }
 
@@ -239,15 +241,15 @@ pub fn decode_request(bytes: &[u8]) -> Result<(Graph, LayoutOptions), AbiError> 
 
 fn decode_options(r: &mut ByteReader<'_>) -> Result<(LayoutOptions, u32), AbiError> {
     let direction =
-        Direction::from_u8(r.read_discriminant()?).ok_or(AbiError::InvalidDiscriminant)?;
-    let node_spacing = r.read_f32()?;
-    let layer_spacing = r.read_f32()?;
-    let edge_spacing = r.read_f32()?;
-    let padding = r.read_f32()?;
-    let group_padding = r.read_f32()?;
-    let stability_weight = r.read_f32()?;
-    let crossing_sweeps = r.read_u32()?;
-    let flags = r.read_u32()?;
+        Direction::from_u8(r.next_discriminant()?).ok_or(AbiError::InvalidDiscriminant)?;
+    let node_spacing = r.next_f32();
+    let layer_spacing = r.next_f32();
+    let edge_spacing = r.next_f32();
+    let padding = r.next_f32();
+    let group_padding = r.next_f32();
+    let stability_weight = r.next_f32();
+    let crossing_sweeps = r.next_u32();
+    let flags = r.next_u32();
     let placement_strategy = if (flags & FLAG_COMPACT_PLACEMENT) != 0 {
         PlacementStrategy::Compact
     } else {
@@ -285,13 +287,13 @@ fn decode_options(r: &mut ByteReader<'_>) -> Result<(LayoutOptions, u32), AbiErr
 }
 
 fn decode_node(r: &mut ByteReader<'_>) -> Result<Node, AbiError> {
-    let id = r.read_u32()?;
-    let width = r.read_f32()?;
-    let height = r.read_f32()?;
-    let group_raw = r.read_u32()?;
+    let id = r.next_u32();
+    let width = r.next_f32();
+    let height = r.next_f32();
+    let group_raw = r.next_u32();
     let port_constraint =
-        PortConstraint::from_u8(r.read_discriminant()?).ok_or(AbiError::InvalidDiscriminant)?;
-    let layer_raw = r.read_u32()?;
+        PortConstraint::from_u8(r.next_discriminant()?).ok_or(AbiError::InvalidDiscriminant)?;
+    let layer_raw = r.next_u32();
     Ok(Node {
         id,
         width,
@@ -303,23 +305,26 @@ fn decode_node(r: &mut ByteReader<'_>) -> Result<Node, AbiError> {
 }
 
 fn decode_port(r: &mut ByteReader<'_>) -> Result<Port, AbiError> {
+    let id = r.next_u32();
+    let node_index = r.next_u32();
+    let side = PortSide::from_u8(r.next_discriminant()?).ok_or(AbiError::InvalidDiscriminant)?;
     Ok(Port {
-        id: r.read_u32()?,
-        node_index: r.read_u32()?,
-        side: PortSide::from_u8(r.read_discriminant()?).ok_or(AbiError::InvalidDiscriminant)?,
-        order: r.read_u32()?,
-        offset_x: r.read_f32()?,
-        offset_y: r.read_f32()?,
+        id,
+        node_index,
+        side,
+        order: r.next_u32(),
+        offset_x: r.next_f32(),
+        offset_y: r.next_f32(),
     })
 }
 
-fn decode_edge(r: &mut ByteReader<'_>) -> Result<Edge, AbiError> {
-    let id = r.read_u32()?;
-    let source_node = r.read_u32()?;
-    let sp_raw = r.read_u32()?;
-    let target_node = r.read_u32()?;
-    let tp_raw = r.read_u32()?;
-    Ok(Edge {
+fn decode_edge(r: &mut ByteReader<'_>) -> Edge {
+    let id = r.next_u32();
+    let source_node = r.next_u32();
+    let sp_raw = r.next_u32();
+    let target_node = r.next_u32();
+    let tp_raw = r.next_u32();
+    Edge {
         id,
         source_node,
         source_port: (sp_raw != NONE_U32).then_some(sp_raw),
@@ -327,5 +332,5 @@ fn decode_edge(r: &mut ByteReader<'_>) -> Result<Edge, AbiError> {
         target_port: (tp_raw != NONE_U32).then_some(tp_raw),
         label_width: 0.0,
         label_height: 0.0,
-    })
+    }
 }

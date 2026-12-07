@@ -25,7 +25,9 @@ pub(crate) struct NodeSpatialIndex {
 impl NodeSpatialIndex {
     pub(crate) fn build(nodes: &[NodePlacement]) -> Self {
         let mut by_x: Vec<usize> = (0..nodes.len()).collect();
-        sort_by(&mut by_x, |&a, &b| nodes[a].x.total_cmp(&nodes[b].x));
+        sort_by(&mut by_x, |&a, &b| {
+            crate::geom::math::cmp_f32(nodes[a].x, nodes[b].x)
+        });
         let mut max_right = Vec::with_capacity(by_x.len());
         let mut running = f32::NEG_INFINITY;
         for &idx in &by_x {

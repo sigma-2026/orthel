@@ -13,7 +13,7 @@ use crate::geom::{AxisFrame, Rect};
 use crate::index::sort::sort_by;
 use crate::index::{Csr, MentalMapIndex};
 use crate::model::{
-    validate, EdgeRoute, Graph, LayoutMetrics, LayoutOptions, LayoutResult, NodePlacement,
+    validate, EdgeRoute, Graph, LayoutMetrics, LayoutOptions, LayoutResult, NodePlacement, Point,
     PortPlacement,
 };
 
@@ -24,6 +24,7 @@ const FORCE_GRID_SIZE: usize = 256;
 const FORCE_GRID_MASK: usize = FORCE_GRID_SIZE - 1;
 
 /// Execute tidy orthogonal tree/forest layout for `graph` using `options`.
+#[inline(never)]
 pub(crate) fn layout_tree(
     graph: &Graph,
     options: &LayoutOptions,
@@ -210,6 +211,7 @@ pub(crate) fn layout_tree(
 
 /// Execute clean-room damped Fruchterman–Reingold (1991) force-directed layout with
 /// Mental-Map warm-start, sweep-line overlap removal, and orthogonal obstacle-avoiding routing.
+#[inline(never)]
 pub(crate) fn layout_force(
     graph: &Graph,
     options: &LayoutOptions,
@@ -230,27 +232,26 @@ pub(crate) fn layout_force(
     let spring_k2 = spring_k * spring_k;
 
     // 1. Deterministic initial layout (grid spiral or Mental-Map warm-start).
-    let mut cx = vec![0.0_f32; node_count];
-    let mut cy = vec![0.0_f32; node_count];
+    let mut pos = vec![Point::default(); node_count];
     let cols = (sqrt_f32(node_count as f32) as usize).max(1);
     for (i, node) in graph.nodes.iter().enumerate() {
         if options.stability_weight > 0.0 {
             if let Some(prev) = mental_map.get(node.id) {
-                cx[i] = prev.x + node.width * 0.5;
-                cy[i] = prev.y + node.height * 0.5;
+                pos[i] = Point::new(prev.x + node.width * 0.5, prev.y + node.height * 0.5);
                 continue;
             }
         }
         let col = (i % cols) as f32;
         let row = (i / cols) as f32;
-        cx[i] = col * spring_k * 1.15 + ((row as usize % 2) as f32) * (spring_k * 0.35);
-        cy[i] = row * spring_k * 1.15;
+        pos[i] = Point::new(
+            col * spring_k * 1.15 + ((row as usize % 2) as f32) * (spring_k * 0.35),
+            row * spring_k * 1.15,
+        );
     }
 
     // 2. Bounded Fruchterman–Reingold iterations using zero-alloc O(N) spatial hash grid.
     let iters = if node_count > 400 { 24 } else { 44 };
-    let mut dx = vec![0.0_f32; node_count];
-    let mut dy = vec![0.0_f32; node_count];
+    let mut delta = vec![Point::default(); node_count];
     let mut grid_head = [usize::MAX; FORCE_GRID_SIZE];
     let mut grid_next = vec![usize::MAX; node_count];
     let inv_cell = 1.0 / (spring_k * 2.0);
@@ -262,41 +263,41 @@ pub(crate) fn layout_force(
     };
 
     for iter in 0..iters {
-        dx.fill(0.0);
-        dy.fill(0.0);
+        delta.fill(Point::default());
         let temp = max_step_base * (1.0 - (iter as f32) / (iters as f32 + 1.0));
 
         // O(N) spatial hash grid: insert all nodes with zero heap allocations,
         // then interact only with 3x3 neighboring cells.
         grid_head.fill(usize::MAX);
         for u in 0..node_count {
-            let gx = (cx[u] * inv_cell) as i32;
-            let gy = (cy[u] * inv_cell) as i32;
-            let b = hash_cell(gx, gy);
+            let p = pos[u];
+            let b = hash_cell((p.x * inv_cell) as i32, (p.y * inv_cell) as i32);
             grid_next[u] = grid_head[b];
             grid_head[b] = u;
         }
         for u in 0..node_count {
-            let gx = (cx[u] * inv_cell) as i32;
-            let gy = (cy[u] * inv_cell) as i32;
+            let pu = pos[u];
+            let gx = (pu.x * inv_cell) as i32;
+            let gy = (pu.y * inv_cell) as i32;
             for ox in -1..=1 {
                 for oy in -1..=1 {
                     let mut v = grid_head[hash_cell(gx + ox, gy + oy)];
                     let mut budget = 24_u32;
                     while v != usize::MAX && budget > 0 {
                         if v > u {
-                            let rx = cx[u] - cx[v];
-                            let ry = cy[u] - cy[v];
+                            let pv = pos[v];
+                            let rx = pu.x - pv.x;
+                            let ry = pu.y - pv.y;
                             let dist2 = rx * rx + ry * ry;
                             if dist2 < cutoff2 {
                                 let dist = sqrt_f32(dist2.max(1.0));
                                 let force = spring_k2 / dist;
                                 let fx = (rx / dist) * force;
                                 let fy = (ry / dist) * force;
-                                dx[u] += fx;
-                                dy[u] += fy;
-                                dx[v] -= fx;
-                                dy[v] -= fy;
+                                delta[u].x += fx;
+                                delta[u].y += fy;
+                                delta[v].x -= fx;
+                                delta[v].y -= fy;
                                 budget -= 1;
                             }
                         }
@@ -313,16 +314,16 @@ pub(crate) fn layout_force(
             if src == tgt {
                 continue;
             }
-            let rx = cx[tgt] - cx[src];
-            let ry = cy[tgt] - cy[src];
+            let rx = pos[tgt].x - pos[src].x;
+            let ry = pos[tgt].y - pos[src].y;
             let dist = sqrt_f32((rx * rx + ry * ry).max(1.0));
             let force = (dist * dist) / spring_k;
             let fx = (rx / dist) * force;
             let fy = (ry / dist) * force;
-            dx[src] += fx;
-            dy[src] += fy;
-            dx[tgt] -= fx;
-            dy[tgt] -= fy;
+            delta[src].x += fx;
+            delta[src].y += fy;
+            delta[tgt].x -= fx;
+            delta[tgt].y -= fy;
         }
 
         // Gentle Mental-Map anchor spring toward prior coordinates.
@@ -332,65 +333,109 @@ pub(crate) fn layout_force(
                 if let Some(prev) = mental_map.get(node.id) {
                     let tx = prev.x + node.width * 0.5;
                     let ty = prev.y + node.height * 0.5;
-                    dx[u] += (tx - cx[u]) * pull;
-                    dy[u] += (ty - cy[u]) * pull;
+                    delta[u].x += (tx - pos[u].x) * pull;
+                    delta[u].y += (ty - pos[u].y) * pull;
                 }
             }
         }
 
         for u in 0..node_count {
-            let disp = sqrt_f32(dx[u] * dx[u] + dy[u] * dy[u]);
-            if disp > 1e-4 {
-                let scale = disp.min(temp) / disp;
-                cx[u] += dx[u] * scale;
-                cy[u] += dy[u] * scale;
+            let d = delta[u];
+            let mag = sqrt_f32(d.x * d.x + d.y * d.y);
+            if mag > 1e-4 {
+                let scale = mag.min(temp) / mag;
+                pos[u].x += d.x * scale;
+                pos[u].y += d.y * scale;
             }
         }
     }
 
-    // 3. Deterministic sweep-line overlap removal guaranteeing zero node overlaps.
+    // 3. Exact left-edge sweep-line overlap removal guaranteeing zero node overlaps.
+    //    Phase A: Smooth bidirectional passes (reusing `delta` so `pos` stays strictly
+    //    sorted during each sweep, preventing premature early-break misses on variable widths).
     let mut order: Vec<usize> = (0..node_count).collect();
     let gap = options.node_spacing.max(8.0);
-    for _ in 0..16 {
-        let mut moved = false;
-        sort_by(&mut order, |&a, &b| cx[a].total_cmp(&cx[b]));
+    let sort_left = |ord: &mut [usize], pts: &[Point]| {
+        sort_by(ord, |&a, &b| {
+            let la = pts[a].x - graph.nodes[a].width * 0.5;
+            let lb = pts[b].x - graph.nodes[b].width * 0.5;
+            crate::geom::math::cmp_f32(la, lb).then_with(|| a.cmp(&b))
+        });
+    };
+    let mut still_overlapping = false;
+    for _ in 0..48 {
+        still_overlapping = false;
+        delta.fill(Point::default());
+        sort_left(&mut order, &pos);
         for i in 0..node_count {
             let u = order[i];
+            let pu = pos[u];
             let half_width_u = graph.nodes[u].width * 0.5;
             let half_height_u = graph.nodes[u].height * 0.5;
+            let right_u = pu.x + half_width_u;
             for &v in &order[(i + 1)..node_count] {
+                let pv = pos[v];
                 let half_width_v = graph.nodes[v].width * 0.5;
-                let half_height_v = graph.nodes[v].height * 0.5;
-                let req_x = half_width_u + half_width_v + gap;
-                let sep_x = cx[v] - cx[u];
-                if sep_x >= req_x {
+                if pv.x - half_width_v >= right_u + gap {
                     break;
                 }
+                let half_height_v = graph.nodes[v].height * 0.5;
                 let req_y = half_height_u + half_height_v + gap;
-                let sep_y = abs_f32(cy[v] - cy[u]);
+                let sep_y = abs_f32(pv.y - pu.y);
                 if sep_y < req_y {
-                    let pen_x = req_x - sep_x;
+                    let req_x = half_width_u + half_width_v + gap;
+                    let pen_x = req_x - abs_f32(pv.x - pu.x);
                     let pen_y = req_y - sep_y;
                     if pen_x <= pen_y {
                         let shift = pen_x * 0.5 + 0.5;
-                        cx[u] -= shift;
-                        cx[v] += shift;
+                        let s = if pu.x <= pv.x { shift } else { -shift };
+                        delta[u].x -= s;
+                        delta[v].x += s;
                     } else {
                         let shift = pen_y * 0.5 + 0.5;
-                        if cy[u] <= cy[v] {
-                            cy[u] -= shift;
-                            cy[v] += shift;
-                        } else {
-                            cy[u] += shift;
-                            cy[v] -= shift;
-                        }
+                        let s = if pu.y <= pv.y { shift } else { -shift };
+                        delta[u].y -= s;
+                        delta[v].y += s;
                     }
-                    moved = true;
+                    still_overlapping = true;
                 }
             }
         }
-        if !moved {
+        if !still_overlapping {
             break;
+        }
+        for u in 0..node_count {
+            pos[u].x += delta[u].x;
+            pos[u].y += delta[u].y;
+        }
+    }
+
+    //    Phase B (Inductive Guarantee Fallback): If dense clusters still have residual
+    //    overlaps after smooth relaxation, sweep left-to-right shifting each node strictly
+    //    right of any overlapping already-settled predecessor (`0..i`). By induction on `i`,
+    //    zero pairwise overlaps can remain.
+    if still_overlapping {
+        sort_left(&mut order, &pos);
+        for i in 1..node_count {
+            let v = order[i];
+            let half_width_v = graph.nodes[v].width * 0.5;
+            let half_height_v = graph.nodes[v].height * 0.5;
+            loop {
+                let mut pushed = false;
+                for &u in &order[..i] {
+                    let half_width_u = graph.nodes[u].width * 0.5;
+                    let half_height_u = graph.nodes[u].height * 0.5;
+                    if abs_f32(pos[v].y - pos[u].y) < half_height_u + half_height_v + gap
+                        && abs_f32(pos[v].x - pos[u].x) < half_width_u + half_width_v + gap
+                    {
+                        pos[v].x = pos[u].x + half_width_u + half_width_v + gap + 0.25;
+                        pushed = true;
+                    }
+                }
+                if !pushed {
+                    break;
+                }
+            }
         }
     }
 
@@ -400,8 +445,8 @@ pub(crate) fn layout_force(
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
     for (u, node) in graph.nodes.iter().enumerate() {
-        let x0 = cx[u] - node.width * 0.5;
-        let y0 = cy[u] - node.height * 0.5;
+        let x0 = pos[u].x - node.width * 0.5;
+        let y0 = pos[u].y - node.height * 0.5;
         min_x = min_x.min(x0);
         min_y = min_y.min(y0);
         max_x = max_x.max(x0 + node.width);
@@ -416,8 +461,8 @@ pub(crate) fn layout_force(
         .enumerate()
         .map(|(u, node)| NodePlacement {
             id: node.id,
-            x: cx[u] - node.width * 0.5 + sx,
-            y: cy[u] - node.height * 0.5 + sy,
+            x: pos[u].x - node.width * 0.5 + sx,
+            y: pos[u].y - node.height * 0.5 + sy,
             width: node.width,
             height: node.height,
             layer: 0,

@@ -67,4 +67,55 @@ mod tests {
         crafted[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(decode_request(&crafted), Err(AbiError::UnexpectedEof));
     }
+
+    #[test]
+    fn fuzz_2000_malformed_packets_never_panic_oom_or_spin_dos() {
+        let base_graph = Graph {
+            nodes: vec![
+                Node::new(1, 100.0, 40.0),
+                Node::new(2, 120.0, 50.0),
+                Node::new(3, 90.0, 36.0),
+            ],
+            ports: vec![Port::new(0, 0, PortSide::East, 0)],
+            edges: vec![Edge::new(0, 0, 1), Edge::new(1, 1, 2)],
+            ..Graph::default()
+        };
+        let seed_buf = encode_request(&base_graph, &LayoutOptions::default());
+
+        // 1. Targeted DoS tamper: crossing_sweeps at byte offset 52..56 set to 10_000_000.
+        let mut dos_sweeps = seed_buf.clone();
+        dos_sweeps[52..56].copy_from_slice(&10_000_000_u32.to_le_bytes());
+        let (g, o) = decode_request(&dos_sweeps).expect("structurally valid header");
+        assert!(
+            layout(&g, &o).is_err(),
+            "huge crossing_sweeps must be rejected by validation to prevent CPU spin DoS"
+        );
+
+        // 2. 2,000 deterministic mutated binary packets through decode_request -> layout.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for _ in 0..2_000 {
+            let mut mutated = seed_buf.clone();
+            let flips = 1 + ((next_u64() as usize) % 6);
+            for _ in 0..flips {
+                let idx = (next_u64() as usize) % mutated.len();
+                mutated[idx] ^= (next_u64() & 0xff) as u8;
+            }
+            if let Ok((graph, opts)) = decode_request(&mutated) {
+                let res = layout(&graph, &opts);
+                if res.is_ok() {
+                    assert!(
+                        opts.crossing_sweeps <= orthel_core::MAX_CROSSING_SWEEPS,
+                        "unbounded crossing_sweeps slipped through validation"
+                    );
+                }
+            }
+        }
+    }
 }

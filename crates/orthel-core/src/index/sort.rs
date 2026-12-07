@@ -22,6 +22,9 @@ where
     // needs `&mut slice`. Instead, use a single `dyn FnMut(usize, usize, bool) -> Ordering`
     // where `do_swap == false` compares `(i, j)` and `do_swap == true` swaps `(i, j)`!
     sort_indexed(len, &mut |i, j, do_swap| {
+        if i >= slice.len() || j >= slice.len() {
+            return Ordering::Equal;
+        }
         if do_swap {
             slice.swap(i, j);
             Ordering::Equal

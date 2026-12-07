@@ -9,7 +9,14 @@
 //! - Group `parent_group` hierarchy links form a forest (acyclic).
 
 use crate::error::OrthelError;
+use crate::geom::math::abs_f32;
+use crate::model::options::MAX_CROSSING_SWEEPS;
 use crate::model::{Graph, LayoutOptions};
+
+/// Upper bound on finite coordinates, spacings, and dimensions to prevent float overflow/NaN.
+const MAX_COORD_EXTENT: f32 = 1.0e6;
+/// Upper bound on explicit `Node::layer_hint` values to prevent OOM layer-bucket allocation.
+const MAX_LAYER_HINT: u32 = 4_096;
 
 /// Validate `graph` and `options` before entering the layout pipeline.
 pub(crate) fn validate(graph: &Graph, options: &LayoutOptions) -> Result<(), OrthelError> {
@@ -18,11 +25,12 @@ pub(crate) fn validate(graph: &Graph, options: &LayoutOptions) -> Result<(), Ort
     validate_ports(graph)?;
     validate_edges(graph)?;
     validate_groups(graph)?;
+    validate_previous_layout(graph)?;
     Ok(())
 }
 
 fn is_non_negative_finite(v: f32) -> bool {
-    v.is_finite() && v >= 0.0
+    v.is_finite() && (0.0..=MAX_COORD_EXTENT).contains(&v)
 }
 
 fn validate_options(options: &LayoutOptions) -> Result<(), OrthelError> {
@@ -33,6 +41,7 @@ fn validate_options(options: &LayoutOptions) -> Result<(), OrthelError> {
         || !is_non_negative_finite(options.group_padding)
         || !options.stability_weight.is_finite()
         || !(0.0..=1.0).contains(&options.stability_weight)
+        || options.crossing_sweeps > MAX_CROSSING_SWEEPS
     {
         return Err(OrthelError::InvalidOptions);
     }
@@ -43,6 +52,9 @@ fn validate_nodes(graph: &Graph) -> Result<(), OrthelError> {
     for (idx, node) in graph.nodes.iter().enumerate() {
         if !is_non_negative_finite(node.width) || !is_non_negative_finite(node.height) {
             return Err(OrthelError::InvalidNodeDimensions { node_index: idx });
+        }
+        if node.layer_hint.is_some_and(|h| h > MAX_LAYER_HINT) {
+            return Err(OrthelError::InvalidOptions);
         }
     }
     Ok(())
@@ -57,7 +69,11 @@ fn validate_ports(graph: &Graph) -> Result<(), OrthelError> {
                 node_id: port.node_index,
             });
         }
-        if !port.offset_x.is_finite() || !port.offset_y.is_finite() {
+        if !port.offset_x.is_finite()
+            || !port.offset_y.is_finite()
+            || abs_f32(port.offset_x) > MAX_COORD_EXTENT
+            || abs_f32(port.offset_y) > MAX_COORD_EXTENT
+        {
             return Err(OrthelError::InvalidPortOffset { port_index: idx });
         }
     }
@@ -122,6 +138,24 @@ fn validate_groups(graph: &Graph) -> Result<(), OrthelError> {
     Ok(())
 }
 
+fn validate_previous_layout(graph: &Graph) -> Result<(), OrthelError> {
+    const MAX_PREV_COORD: f32 = MAX_COORD_EXTENT * 16.0;
+    const MAX_PREV_LAYER: u32 = MAX_LAYER_HINT * 4;
+    if let Some(prev) = &graph.previous_layout {
+        for p in &prev.nodes {
+            if !p.x.is_finite()
+                || !p.y.is_finite()
+                || abs_f32(p.x) > MAX_PREV_COORD
+                || abs_f32(p.y) > MAX_PREV_COORD
+                || p.layer > MAX_PREV_LAYER
+            {
+                return Err(OrthelError::InvalidOptions);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec;
@@ -143,6 +177,27 @@ mod tests {
             ..LayoutOptions::default()
         };
         assert_eq!(validate(&g, &bad_spacing), Err(OrthelError::InvalidOptions));
+
+        let dos_sweeps = LayoutOptions {
+            crossing_sweeps: 1_000_000,
+            ..LayoutOptions::default()
+        };
+        assert_eq!(validate(&g, &dos_sweeps), Err(OrthelError::InvalidOptions));
+
+        let max_valid_sweeps = LayoutOptions {
+            crossing_sweeps: MAX_CROSSING_SWEEPS,
+            ..LayoutOptions::default()
+        };
+        assert_eq!(validate(&g, &max_valid_sweeps), Ok(()));
+
+        let dos_hint = Graph {
+            nodes: vec![Node::new(0, 80.0, 40.0).with_layer_hint(1_000_000)],
+            ..Graph::default()
+        };
+        assert_eq!(
+            validate(&dos_hint, &LayoutOptions::default()),
+            Err(OrthelError::InvalidOptions)
+        );
     }
 
     #[test]

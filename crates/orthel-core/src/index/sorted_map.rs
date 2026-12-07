@@ -12,6 +12,7 @@ pub(crate) struct SortedMap<K, V> {
 
 impl<K: Ord, V> SortedMap<K, V> {
     /// Construct an empty map.
+    #[cfg(test)]
     pub(crate) const fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -48,12 +49,6 @@ impl<K: Ord, V> SortedMap<K, V> {
         self.entries.is_empty()
     }
 
-    /// Iterate over sorted `(key, value)` references.
-    #[inline]
-    pub(crate) fn iter(&self) -> core::slice::Iter<'_, (K, V)> {
-        self.entries.iter()
-    }
-
     /// Look up the value associated with `key` via binary search.
     #[inline]
     pub(crate) fn get(&self, key: &K) -> Option<&V> {
@@ -64,11 +59,17 @@ impl<K: Ord, V> SortedMap<K, V> {
     }
 
     /// Insert or update `key`, returning a mutable reference to its stored value.
+    #[cfg(test)]
     pub(crate) fn entry_or_insert_with(&mut self, key: K, init: impl FnOnce() -> V) -> &mut V {
         match self.entries.binary_search_by(|(k, _)| k.cmp(&key)) {
             Ok(idx) => &mut self.entries[idx].1,
             Err(idx) => {
-                self.entries.insert(idx, (key, init()));
+                self.entries.push((key, init()));
+                let mut i = self.entries.len() - 1;
+                while i > idx {
+                    self.entries.swap(i - 1, i);
+                    i -= 1;
+                }
                 &mut self.entries[idx].1
             }
         }

@@ -74,7 +74,9 @@ impl<'a> ByteReader<'a> {
             .get(self.offset..end)
             .ok_or(AbiError::UnexpectedEof)?;
         let mut out = [0_u8; N];
-        out.copy_from_slice(slice);
+        for (dst, &src) in out.iter_mut().zip(slice) {
+            *dst = src;
+        }
         self.offset = end;
         Ok(out)
     }
@@ -82,6 +84,30 @@ impl<'a> ByteReader<'a> {
     #[inline(never)]
     pub(crate) fn read_u32(&mut self) -> Result<u32, AbiError> {
         Ok(u32::from_le_bytes(self.read_bytes::<4>()?))
+    }
+
+    /// Read the next little-endian `u32` after section bounds have been verified via [`Self::ensure_records`].
+    #[inline(never)]
+    pub(crate) fn next_u32(&mut self) -> u32 {
+        let end = self.offset.saturating_add(4);
+        let b = self.bytes.get(self.offset..end).unwrap_or(&[]);
+        self.offset = end;
+        if b.len() == 4 {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub(crate) fn next_f32(&mut self) -> f32 {
+        f32::from_bits(self.next_u32())
+    }
+
+    /// Read a `u32` enum discriminant after section bounds have been verified, rejecting values > 255.
+    #[inline(never)]
+    pub(crate) fn next_discriminant(&mut self) -> Result<u8, AbiError> {
+        u8::try_from(self.next_u32()).map_err(|_| AbiError::InvalidDiscriminant)
     }
 
     #[inline]

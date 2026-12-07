@@ -10,12 +10,31 @@ use alloc::vec::Vec;
 
 use super::placement::groups::root_group;
 use crate::geom::AxisFrame;
-use crate::index::sort::{sort_by, sort_ord};
-use crate::index::{Csr, SortedMap};
+use crate::index::sort::sort_by;
 use crate::model::{
     Edge, EdgeRoute, Graph, GroupBounds, LayoutMetrics, LayoutOptions, LayoutResult, Node,
     NodePlacement, Point, Port, PortPlacement, PreviousLayout,
 };
+
+fn dsu_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn dsu_union(parent: &mut [usize], a: usize, b: usize) {
+    let ra = dsu_find(parent, a);
+    let rb = dsu_find(parent, b);
+    if ra != rb {
+        if ra < rb {
+            parent[rb] = ra;
+        } else {
+            parent[ra] = rb;
+        }
+    }
+}
 
 /// Partition `graph` into deterministic connected components (linking edges and shared `group_id`s).
 pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
@@ -24,89 +43,57 @@ pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
         return Vec::new();
     }
 
-    // Count undirected degrees (edges + root-group chain) to allocate a flat 2-Vec CSR.
-    let mut deg = vec![0_usize; n];
+    let mut parent: Vec<usize> = (0..n).collect();
     for e in &graph.edges {
-        let u = e.source_node as usize;
-        let v = e.target_node as usize;
-        if u != v {
-            deg[u] += 1;
-            deg[v] += 1;
-        }
+        dsu_union(&mut parent, e.source_node as usize, e.target_node as usize);
     }
 
-    let mut group_rep: SortedMap<u32, usize> = SortedMap::new();
-    let mut group_links: Vec<(usize, usize)> = Vec::new();
+    // Link nodes sharing the same root compound group so containers never split across components.
+    let mut group_ids: Vec<u32> = Vec::new();
+    let mut group_first: Vec<usize> = Vec::new();
     for (idx, node) in graph.nodes.iter().enumerate() {
         if let Some(gid) = node.group_id {
             let root = root_group(&graph.groups, gid);
-            let first = *group_rep.entry_or_insert_with(root, || idx);
-            if first != idx {
-                deg[first] += 1;
-                deg[idx] += 1;
-                group_links.push((first, idx));
+            if let Some(pos) = group_ids.iter().position(|&r| r == root) {
+                dsu_union(&mut parent, group_first[pos], idx);
+            } else {
+                group_ids.push(root);
+                group_first.push(idx);
             }
         }
     }
 
-    let (mut adj, mut cur) = Csr::allocate(&deg, 0_usize);
-    for e in &graph.edges {
-        let u = e.source_node as usize;
-        let v = e.target_node as usize;
-        if u != v {
-            adj.push_at(&mut cur, u, v);
-            adj.push_at(&mut cur, v, u);
-        }
-    }
-    for (a, b) in group_links {
-        adj.push_at(&mut cur, a, b);
-        adj.push_at(&mut cur, b, a);
-    }
-
-    let mut visited = vec![false; n];
+    let mut root_to_comp = vec![usize::MAX; n];
     let mut components: Vec<Vec<usize>> = Vec::new();
-    let mut queue: Vec<usize> = Vec::with_capacity(n);
-
-    for start in 0..n {
-        if visited[start] {
-            continue;
-        }
-        visited[start] = true;
-        queue.clear();
-        queue.push(start);
-        let mut head = 0_usize;
-        let mut comp = Vec::new();
-
-        while head < queue.len() {
-            let u = queue[head];
-            head += 1;
-            comp.push(u);
-            for &v in adj.row(u) {
-                if !visited[v] {
-                    visited[v] = true;
-                    queue.push(v);
-                }
-            }
-        }
-
-        sort_ord(&mut comp);
-        components.push(comp);
+    for u in 0..n {
+        let r = dsu_find(&mut parent, u);
+        let c_idx = if root_to_comp[r] == usize::MAX {
+            let id = components.len();
+            root_to_comp[r] = id;
+            components.push(Vec::new());
+            id
+        } else {
+            root_to_comp[r]
+        };
+        components[c_idx].push(u);
     }
 
     // Order components deterministically by minimum Node::id for cross-run stability.
-    sort_by(&mut components, |a, b| {
-        let ka = a
-            .iter()
-            .map(|&u| graph.nodes[u].id)
-            .min()
-            .unwrap_or(u32::MAX);
-        let kb = b
-            .iter()
-            .map(|&u| graph.nodes[u].id)
-            .min()
-            .unwrap_or(u32::MAX);
-        ka.cmp(&kb)
-    });
+    if components.len() > 1 {
+        sort_by(&mut components, |a, b| {
+            let ka = a
+                .iter()
+                .map(|&u| graph.nodes[u].id)
+                .min()
+                .unwrap_or(u32::MAX);
+            let kb = b
+                .iter()
+                .map(|&u| graph.nodes[u].id)
+                .min()
+                .unwrap_or(u32::MAX);
+            ka.cmp(&kb)
+        });
+    }
 
     components
 }
@@ -122,18 +109,19 @@ struct ComponentSubgraph {
 fn extract_subgraph(
     graph: &Graph,
     comp_nodes: &[usize],
-    node_to_local: &[Option<usize>],
+    node_to_local: &[usize],
 ) -> ComponentSubgraph {
     let nodes: Vec<Node> = comp_nodes.iter().map(|&u| graph.nodes[u].clone()).collect();
 
     let mut ports: Vec<Port> = Vec::new();
     let mut global_ports: Vec<usize> = Vec::new();
-    let mut port_to_local: Vec<Option<u32>> = vec![None; graph.ports.len()];
+    let mut port_to_local = vec![u32::MAX; graph.ports.len()];
 
     for (pidx, port) in graph.ports.iter().enumerate() {
-        if let Some(local_node) = node_to_local[port.node_index as usize] {
+        let local_node = node_to_local[port.node_index as usize];
+        if local_node != usize::MAX {
             let local_port = ports.len() as u32;
-            port_to_local[pidx] = Some(local_port);
+            port_to_local[pidx] = local_port;
             global_ports.push(pidx);
             let mut cloned = port.clone();
             cloned.node_index = local_node as u32;
@@ -144,17 +132,22 @@ fn extract_subgraph(
     let mut edges: Vec<Edge> = Vec::new();
     let mut global_edges: Vec<usize> = Vec::new();
     for (eidx, edge) in graph.edges.iter().enumerate() {
-        if let (Some(su), Some(sv)) = (
-            node_to_local[edge.source_node as usize],
-            node_to_local[edge.target_node as usize],
-        ) {
+        let su = node_to_local[edge.source_node as usize];
+        let sv = node_to_local[edge.target_node as usize];
+        if su != usize::MAX && sv != usize::MAX {
             global_edges.push(eidx);
             edges.push(Edge {
                 id: edge.id,
                 source_node: su as u32,
-                source_port: edge.source_port.and_then(|p| port_to_local[p as usize]),
+                source_port: edge
+                    .source_port
+                    .map(|p| port_to_local[p as usize])
+                    .filter(|&p| p != u32::MAX),
                 target_node: sv as u32,
-                target_port: edge.target_port.and_then(|p| port_to_local[p as usize]),
+                target_port: edge
+                    .target_port
+                    .map(|p| port_to_local[p as usize])
+                    .filter(|&p| p != u32::MAX),
                 label_width: edge.label_width,
                 label_height: edge.label_height,
             });
@@ -239,15 +232,15 @@ where
 
     let mut cursor_s = options.padding;
     let mut max_p = 0.0_f32;
-    let mut node_to_local = vec![None; n];
+    let mut node_to_local = vec![usize::MAX; n];
 
     for (comp_idx, comp) in components.iter().enumerate() {
         for (local_i, &global_u) in comp.iter().enumerate() {
-            node_to_local[global_u] = Some(local_i);
+            node_to_local[global_u] = local_i;
         }
         let sub = extract_subgraph(graph, comp, &node_to_local);
         for &global_u in comp {
-            node_to_local[global_u] = None;
+            node_to_local[global_u] = usize::MAX;
         }
 
         let sub_res = run_single(&sub.graph, &comp_opts);
@@ -262,23 +255,22 @@ where
             (cursor_s, options.padding)
         };
 
-        for (local_i, &global_u) in sub.global_nodes.iter().enumerate() {
-            let mut np = sub_res.nodes[local_i];
+        for (&np, &global_u) in sub_res.nodes.iter().zip(&sub.global_nodes) {
+            let mut np = np;
             np.x += dx;
             np.y += dy;
             placed_nodes[global_u] = np;
         }
 
-        for (local_p, &global_p) in sub.global_ports.iter().enumerate() {
-            let mut pp = sub_res.ports[local_p];
+        for (&pp, &global_p) in sub_res.ports.iter().zip(&sub.global_ports) {
+            let mut pp = pp;
             pp.node_index = graph.ports[global_p].node_index;
             pp.x += dx;
             pp.y += dy;
             placed_ports[global_p] = pp;
         }
 
-        for (local_e, &global_e) in sub.global_edges.iter().enumerate() {
-            let mut er = sub_res.edges[local_e].clone();
+        for (mut er, &global_e) in sub_res.edges.into_iter().zip(&sub.global_edges) {
             for pt in &mut er.points {
                 *pt = Point::new(pt.x + dx, pt.y + dy);
             }
@@ -288,7 +280,8 @@ where
             placed_edges[global_e] = er;
         }
 
-        for mut gb in sub_res.groups {
+        for &gb in &sub_res.groups {
+            let mut gb = gb;
             gb.x += dx;
             gb.y += dy;
             groups.push(gb);
@@ -306,7 +299,13 @@ where
         }
     }
 
-    sort_by(&mut groups, |a, b| a.group_id.cmp(&b.group_id));
+    for i in 1..groups.len() {
+        let mut j = i;
+        while j > 0 && groups[j].group_id < groups[j - 1].group_id {
+            groups.swap(j, j - 1);
+            j -= 1;
+        }
+    }
 
     let total_primary = max_p + options.padding * 2.0;
     let total_secondary = cursor_s + options.padding;

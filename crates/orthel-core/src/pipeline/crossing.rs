@@ -139,7 +139,10 @@ fn cluster_layer_at_depth(
     depth: usize,
     out: &mut Vec<usize>,
 ) {
-    let mut clusters: Vec<(Option<u32>, f32, u32, Vec<usize>)> = Vec::with_capacity(items.len());
+    let mut c_gid: Vec<u32> = Vec::with_capacity(items.len()); // u32::MAX == None
+    let mut c_pos: Vec<f32> = Vec::with_capacity(items.len());
+    let mut c_key: Vec<u32> = Vec::with_capacity(items.len());
+    let mut c_members: Vec<Vec<usize>> = Vec::with_capacity(items.len());
 
     for (pos, &v) in items.iter().enumerate() {
         let gid = (v < real_count)
@@ -148,30 +151,35 @@ fn cluster_layer_at_depth(
             .and_then(|g| ancestor_at_depth(&ctx.graph.groups, g, depth));
         let key = vertex_sort_key(ctx, real_count, v);
         if let Some(g) = gid {
-            if let Some(existing) = clusters.iter_mut().find(|c| c.0 == Some(g)) {
-                existing.3.push(v);
-                existing.1 += pos as f32;
-                if key < existing.2 {
-                    existing.2 = key;
+            if let Some(idx) = c_gid.iter().position(|&id| id == g) {
+                c_members[idx].push(v);
+                c_pos[idx] += pos as f32;
+                if key < c_key[idx] {
+                    c_key[idx] = key;
                 }
                 continue;
             }
         }
-        clusters.push((gid, pos as f32, key, vec![v]));
+        c_gid.push(gid.unwrap_or(u32::MAX));
+        c_pos.push(pos as f32);
+        c_key.push(key);
+        c_members.push(vec![v]);
     }
 
-    for c in &mut clusters {
-        c.1 /= c.3.len() as f32;
+    for idx in 0..c_gid.len() {
+        c_pos[idx] /= c_members[idx].len() as f32;
     }
 
-    sort_by(&mut clusters, |a, b| {
-        a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2))
+    let mut order: Vec<usize> = (0..c_gid.len()).collect();
+    sort_by(&mut order, |&a, &b| {
+        crate::geom::math::cmp_f32(c_pos[a], c_pos[b]).then_with(|| c_key[a].cmp(&c_key[b]))
     });
 
     let has_hierarchy = !ctx.graph.groups.is_empty();
-    for (gid, _, _, members) in clusters {
+    for idx in order {
+        let members = &c_members[idx];
         if has_hierarchy
-            && gid.is_some()
+            && c_gid[idx] != u32::MAX
             && members.len() > 1
             && members.iter().any(|&v| {
                 v < real_count
@@ -181,9 +189,9 @@ fn cluster_layer_at_depth(
                         .is_some()
             })
         {
-            cluster_layer_at_depth(ctx, real_count, &members, depth + 1, out);
+            cluster_layer_at_depth(ctx, real_count, members, depth + 1, out);
         } else {
-            out.extend(members);
+            out.extend_from_slice(members);
         }
     }
 }
@@ -322,7 +330,7 @@ fn sort_layer_by_barycenter(
     }
 
     sort_by(&mut scored, |&(ua, sa), &(ub, sb)| {
-        sa.total_cmp(&sb).then_with(|| {
+        crate::geom::math::cmp_f32(sa, sb).then_with(|| {
             vertex_sort_key(ctx, real_count, ua).cmp(&vertex_sort_key(ctx, real_count, ub))
         })
     });

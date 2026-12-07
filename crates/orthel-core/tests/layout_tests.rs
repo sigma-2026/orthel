@@ -558,3 +558,117 @@ fn large_1000_node_graph_layouts_cleanly_across_strategies() {
         }
     }
 }
+
+/// Count proper geometric crossings between perpendicular orthogonal edge segments
+/// belonging to distinct edges.
+fn count_orthogonal_edge_crossings(edges: &[orthel_core::EdgeRoute]) -> usize {
+    let mut segs: Vec<(usize, f32, f32, f32, f32, bool)> = Vec::new();
+    for (ei, e) in edges.iter().enumerate() {
+        for w in e.points.windows(2) {
+            let dx = (w[1].x - w[0].x).abs();
+            let dy = (w[1].y - w[0].y).abs();
+            if dx <= 1e-3 && dy <= 1e-3 {
+                continue;
+            }
+            let horiz = dy <= 1e-3;
+            segs.push((
+                ei,
+                w[0].x.min(w[1].x),
+                w[0].x.max(w[1].x),
+                w[0].y.min(w[1].y),
+                w[0].y.max(w[1].y),
+                horiz,
+            ));
+        }
+    }
+
+    let eps = 0.25_f32;
+    let mut crossings = 0_usize;
+    for i in 0..segs.len() {
+        let (ei, ax0, ax1, ay0, ay1, ah) = segs[i];
+        for &(ej, bx0, bx1, by0, by1, bh) in &segs[(i + 1)..] {
+            if ei == ej || ah == bh {
+                continue;
+            }
+            let (hx0, hx1, hy, vx, vy0, vy1) = if ah {
+                (ax0, ax1, ay0, bx0, by0, by1)
+            } else {
+                (bx0, bx1, by0, ax0, ay0, ay1)
+            };
+            if vx > hx0 + eps && vx < hx1 - eps && hy > vy0 + eps && hy < vy1 - eps {
+                crossings += 1;
+            }
+        }
+    }
+    crossings
+}
+
+#[test]
+fn hub_1to25_and_wide_fanout_fanin_have_zero_orthogonal_segment_crossings() {
+    // 1. stress-hub-1to25: 1 source hub fanning out to 25 targets (all 4 directions)
+    let mut hub_nodes = vec![Node::new(0, 140.0, 56.0)];
+    let mut hub_edges = Vec::new();
+    for i in 1..=25_u32 {
+        hub_nodes.push(Node::new(i, 120.0, 40.0));
+        hub_edges.push(Edge::new(i - 1, 0, i));
+    }
+    let hub_graph = Graph {
+        nodes: hub_nodes,
+        edges: hub_edges,
+        ..Graph::default()
+    };
+    for dir in [
+        Direction::Right,
+        Direction::Down,
+        Direction::Left,
+        Direction::Up,
+    ] {
+        let res = layout(&hub_graph, &LayoutOptions::default().with_direction(dir))
+            .expect("hub 1-to-25 layout");
+        for e in &res.edges {
+            assert_strictly_orthogonal(&e.points);
+        }
+        let crossings = count_orthogonal_edge_crossings(&res.edges);
+        assert_eq!(
+            crossings, 0,
+            "stress-hub-1to25 ({dir:?}) must have 0 orthogonal segment crossings, got {crossings}"
+        );
+    }
+
+    // 2. tree-wide-fanout-fanin: 1 root -> 16 mid nodes -> 1 sink (all 4 directions)
+    let mut ff_nodes = vec![Node::new(0, 140.0, 48.0)];
+    let mut ff_edges = Vec::new();
+    for i in 1..=16_u32 {
+        ff_nodes.push(Node::new(i, 120.0, 40.0));
+    }
+    ff_nodes.push(Node::new(17, 140.0, 48.0));
+    let mut eid = 0_u32;
+    for i in 1..=16_u32 {
+        ff_edges.push(Edge::new(eid, 0, i));
+        eid += 1;
+        ff_edges.push(Edge::new(eid, i, 17));
+        eid += 1;
+    }
+    let ff_graph = Graph {
+        nodes: ff_nodes,
+        edges: ff_edges,
+        ..Graph::default()
+    };
+    for dir in [
+        Direction::Right,
+        Direction::Down,
+        Direction::Left,
+        Direction::Up,
+    ] {
+        let res = layout(&ff_graph, &LayoutOptions::default().with_direction(dir))
+            .expect("wide fanout-fanin layout");
+        for e in &res.edges {
+            assert_strictly_orthogonal(&e.points);
+        }
+        let crossings = count_orthogonal_edge_crossings(&res.edges);
+        assert_eq!(
+            crossings, 0,
+            "tree-wide-fanout-fanin ({dir:?}) must have 0 orthogonal segment crossings, got {crossings}"
+        );
+    }
+}

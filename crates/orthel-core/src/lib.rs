@@ -28,6 +28,7 @@ pub use model::{
     Direction, Edge, EdgeRoute, Graph, Group, GroupBounds, LayeringStrategy, LayoutAlgorithm,
     LayoutMetrics, LayoutOptions, LayoutResult, Node, NodePlacement, PlacementStrategy, Point,
     Port, PortConstraint, PortPlacement, PortSide, PreviousLayout, PreviousNodePos,
+    MAX_CROSSING_SWEEPS,
 };
 pub use pipeline::{DefaultPipeline, LayoutPipeline};
 

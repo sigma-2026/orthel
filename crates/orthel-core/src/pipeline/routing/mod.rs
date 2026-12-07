@@ -11,6 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::geom::Rect;
+use crate::index::sort::sort_by;
 use crate::model::{EdgeRoute, Point, PortSide};
 
 use super::ir::{PipelineContext, PlacedGraph};
@@ -22,6 +23,7 @@ use channels::{ChannelAssignment, ChannelRequest};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChannelOrthogonalRouter;
 
+#[derive(Clone, Copy)]
 struct PreparedEdge {
     original_index: usize,
     edge_id: u32,
@@ -33,12 +35,13 @@ struct PreparedEdge {
     label_height: f32,
     start_anchor: Point,
     end_anchor: Point,
-    /// Waypoints in working acyclic order (first -> dummies -> last) after perpendicular stubs.
-    working_waypoints: Vec<Point>,
+    /// Slice `[wp_start .. wp_start + wp_len]` into the flat `all_waypoints` buffer.
+    wp_start: usize,
+    wp_len: usize,
     /// Starting channel index (`layer_of_node[we.source]`).
     start_channel: usize,
-    /// Indices into the global `ChannelRequest` array for each hop in `working_waypoints`.
-    hop_ids: Vec<usize>,
+    /// First index into the global `ChannelRequest` array for `working_waypoints` hops.
+    first_hop: usize,
     /// Optional perpendicular stub prefix/suffix in working order.
     leading_anchor: Option<Point>,
     trailing_anchor: Option<Point>,
@@ -54,52 +57,98 @@ impl EdgeRouter for ChannelOrthogonalRouter {
             .max(ctx.options.edge_spacing.max(6.0))
             .min((ctx.options.node_spacing * 0.4).max(4.0));
 
-        // Pre-count portless attachments per `(node_idx, side)` in O(1) flat arrays
-        // so parallel portless edges fan out cleanly from distinct boundary anchor slots.
-        let side_slots = ctx.graph.nodes.len() * 5;
-        let mut side_totals = vec![0_usize; side_slots];
-        for we in working_edges {
+        // Order portless boundary attachment slots per `(node_idx, side)` monotonically
+        // by each edge's adjacent waypoint coordinate so 1-to-N fan-outs and N-to-1
+        // fan-ins never invert at the node border. Uses existing `Vec<usize>` / `Vec<f32>`
+        // buffers to avoid extra tuple `Vec` monomorphizations in WASM.
+        let slot_cap = working_edges.len() * 2;
+        let mut slot_side_key = vec![usize::MAX; slot_cap];
+        let mut slot_coord = vec![0.0_f32; slot_cap];
+        let mut active_slots: Vec<usize> = Vec::with_capacity(slot_cap);
+        for (e_idx, we) in working_edges.iter().enumerate() {
             let orig = &ctx.graph.edges[we.original_index];
-            if orig.source_port.is_none() {
-                let s = geometry::default_source_side(ctx.options.direction, we.reversed) as usize;
-                side_totals[(orig.source_node as usize) * 5 + s] += 1;
-            }
-            if orig.target_port.is_none() {
-                let s = geometry::default_target_side(ctx.options.direction, we.reversed) as usize;
-                side_totals[(orig.target_node as usize) * 5 + s] += 1;
+            let src_idx = orig.source_node as usize;
+            let tgt_idx = orig.target_node as usize;
+            let chain = &layered.edge_chains[we.original_index];
+            for is_target in [false, true] {
+                let is_portless = if is_target {
+                    orig.target_port.is_none()
+                } else {
+                    orig.source_port.is_none()
+                };
+                if !is_portless {
+                    continue;
+                }
+                let (owner_idx, other_idx, side) = if is_target {
+                    (
+                        tgt_idx,
+                        src_idx,
+                        geometry::default_target_side(ctx.options.direction, we.reversed),
+                    )
+                } else {
+                    (
+                        src_idx,
+                        tgt_idx,
+                        geometry::default_source_side(ctx.options.direction, we.reversed),
+                    )
+                };
+                let adj_pt = if chain.is_empty() {
+                    let n = &placed.nodes[other_idx];
+                    Point::new(n.x + n.width * 0.5, n.y + n.height * 0.5)
+                } else {
+                    let use_last = is_target ^ we.reversed;
+                    let d = if use_last {
+                        chain[chain.len() - 1]
+                    } else {
+                        chain[0]
+                    };
+                    placed.dummy_points[d - real_count]
+                };
+                let s_id = e_idx * 2 + usize::from(is_target);
+                slot_side_key[s_id] = owner_idx * 5 + (side as usize);
+                slot_coord[s_id] = if matches!(side, PortSide::East | PortSide::West) {
+                    adj_pt.y
+                } else {
+                    adj_pt.x
+                };
+                active_slots.push(s_id);
             }
         }
-        let mut side_cursors = vec![0_usize; side_slots];
+        sort_by(&mut active_slots, |&a, &b| {
+            slot_side_key[a]
+                .cmp(&slot_side_key[b])
+                .then_with(|| crate::geom::math::cmp_f32(slot_coord[a], slot_coord[b]))
+                .then_with(|| a.cmp(&b))
+        });
+        let mut portless_t = vec![0.5_f32; slot_cap];
+        let mut i = 0;
+        while i < active_slots.len() {
+            let key = slot_side_key[active_slots[i]];
+            let mut j = i + 1;
+            while j < active_slots.len() && slot_side_key[active_slots[j]] == key {
+                j += 1;
+            }
+            let total = (j - i) as f32;
+            for (slot, &s_id) in active_slots[i..j].iter().enumerate() {
+                portless_t[s_id] = ((slot as f32) + 1.0) / (total + 1.0);
+            }
+            i = j;
+        }
 
         let mut requests: Vec<ChannelRequest> = Vec::new();
+        let mut all_waypoints: Vec<Point> = Vec::with_capacity(working_edges.len() * 2);
         let mut prepared: Vec<PreparedEdge> = Vec::with_capacity(working_edges.len());
 
-        for we in working_edges {
+        for (e_idx, we) in working_edges.iter().enumerate() {
             let orig = &ctx.graph.edges[we.original_index];
             let src_idx = orig.source_node as usize;
             let tgt_idx = orig.target_node as usize;
 
             let src_fallback = geometry::default_source_side(ctx.options.direction, we.reversed);
-            let src_t = if orig.source_port.is_none() {
-                let k = src_idx * 5 + (src_fallback as usize);
-                let total = side_totals[k].max(1);
-                let slot = side_cursors[k];
-                side_cursors[k] = slot + 1;
-                ((slot as f32) + 1.0) / ((total as f32) + 1.0)
-            } else {
-                0.5
-            };
+            let src_t = portless_t[e_idx * 2];
 
             let tgt_fallback = geometry::default_target_side(ctx.options.direction, we.reversed);
-            let tgt_t = if orig.target_port.is_none() {
-                let k = tgt_idx * 5 + (tgt_fallback as usize);
-                let total = side_totals[k].max(1);
-                let slot = side_cursors[k];
-                side_cursors[k] = slot + 1;
-                ((slot as f32) + 1.0) / ((total as f32) + 1.0)
-            } else {
-                0.5
-            };
+            let tgt_t = portless_t[e_idx * 2 + 1];
 
             let (start_anchor, start_side) = geometry::resolve_endpoint(
                 &placed.nodes[src_idx],
@@ -128,9 +177,10 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                     label_height: orig.label_height,
                     start_anchor,
                     end_anchor,
-                    working_waypoints: Vec::new(),
+                    wp_start: 0,
+                    wp_len: 0,
                     start_channel: 0,
-                    hop_ids: Vec::new(),
+                    first_hop: 0,
                     leading_anchor: None,
                     trailing_anchor: None,
                 });
@@ -150,17 +200,21 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                 apply_perpendicular_stub(w_end, w_end_side, stub_len, horizontal);
 
             let chain = &layered.edge_chains[we.original_index];
-            let mut waypoints = Vec::with_capacity(chain.len() + 2);
-            waypoints.push(effective_start);
+            let way_offset = all_waypoints.len();
+            all_waypoints.push(effective_start);
             for &dummy_v in chain {
-                waypoints.push(placed.dummy_points[dummy_v - real_count]);
+                all_waypoints.push(placed.dummy_points[dummy_v - real_count]);
             }
-            waypoints.push(effective_end);
+            all_waypoints.push(effective_end);
+            let wp_len = all_waypoints.len() - way_offset;
 
             let start_channel = layered.layer_of_node[we.source];
-            let mut hop_ids = Vec::with_capacity(waypoints.len().saturating_sub(1));
+            let first_hop = requests.len();
 
-            for (hop_offset, seg) in waypoints.windows(2).enumerate() {
+            for (hop_offset, seg) in all_waypoints[way_offset..(way_offset + wp_len)]
+                .windows(2)
+                .enumerate()
+            {
                 let hop_id = requests.len();
                 let (s_a, s_b) = if horizontal {
                     (seg[0].y, seg[1].y)
@@ -170,10 +224,10 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                 requests.push(ChannelRequest {
                     hop_id,
                     channel: start_channel + hop_offset,
-                    lo: s_a.min(s_b),
-                    hi: s_a.max(s_b),
+                    src_s: s_a,
+                    tgt_s: s_b,
+                    dir: 0,
                 });
-                hop_ids.push(hop_id);
             }
 
             prepared.push(PreparedEdge {
@@ -187,16 +241,17 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                 label_height: orig.label_height,
                 start_anchor,
                 end_anchor,
-                working_waypoints: waypoints,
+                wp_start: way_offset,
+                wp_len,
                 start_channel,
-                hop_ids,
+                first_hop,
                 leading_anchor,
                 trailing_anchor,
             });
         }
 
         let assignment = ChannelAssignment::solve(
-            &requests,
+            &mut requests,
             &placed.layer_primary_bounds,
             ctx.options.edge_spacing,
         );
@@ -218,7 +273,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
             .min(ctx.options.edge_spacing * 0.5)
             .max(3.0);
 
-        for item in prepared {
+        for item in &prepared {
             let raw_points = if item.is_self_loop {
                 let slot = self_loop_slots[item.src_node_idx];
                 self_loop_slots[item.src_node_idx] += 1;
@@ -231,16 +286,17 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                     margin,
                 )
             } else {
-                let mut pts = Vec::with_capacity(item.working_waypoints.len() * 3 + 2);
+                let wps = &all_waypoints[item.wp_start..(item.wp_start + item.wp_len)];
+                let mut pts = Vec::with_capacity(wps.len() * 3 + 2);
                 if let Some(lead) = item.leading_anchor {
                     pts.push(lead);
                 }
-                pts.push(item.working_waypoints[0]);
+                pts.push(wps[0]);
 
-                for (idx, seg) in item.working_waypoints.windows(2).enumerate() {
+                for (idx, seg) in wps.windows(2).enumerate() {
                     let track = if item.start_channel + idx + 1 < placed.layer_primary_bounds.len()
                     {
-                        assignment.coord_for(item.hop_ids[idx])
+                        assignment.coord_for(item.first_hop + idx)
                     } else if horizontal {
                         (seg[0].x + seg[1].x) * 0.5
                     } else {

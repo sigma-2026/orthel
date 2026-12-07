@@ -56,7 +56,7 @@ pub(crate) fn place_ports(
         port_count
     ];
 
-    for (key, mut bucket) in side_buckets.into_iter().enumerate() {
+    for (key, bucket) in side_buckets.iter_mut().enumerate() {
         if bucket.is_empty() {
             continue;
         }
@@ -66,25 +66,18 @@ pub(crate) fn place_ports(
         let np = &placed_nodes[node_idx];
         let constraint = node_model.port_constraint;
 
-        match constraint {
-            PortConstraint::Free | PortConstraint::FixedSide => {
-                sort_by(&mut bucket, |&a, &b| {
-                    let ca = target_axis_score(side, neighbor_centers[a], graph.ports[a].order);
-                    let cb = target_axis_score(side, neighbor_centers[b], graph.ports[b].order);
-                    ca.total_cmp(&cb)
-                        .then_with(|| graph.ports[a].order.cmp(&graph.ports[b].order))
-                        .then_with(|| graph.ports[a].id.cmp(&graph.ports[b].id))
-                });
-            }
-            PortConstraint::FixedOrder | PortConstraint::FixedPosition => {
-                sort_by(&mut bucket, |&a, &b| {
-                    graph.ports[a]
-                        .order
-                        .cmp(&graph.ports[b].order)
-                        .then_with(|| graph.ports[a].id.cmp(&graph.ports[b].id))
-                });
-            }
-        }
+        let by_score = matches!(constraint, PortConstraint::Free | PortConstraint::FixedSide);
+        sort_by(bucket, |&a, &b| {
+            let ord = if by_score {
+                let ca = target_axis_score(side, neighbor_centers[a], graph.ports[a].order);
+                let cb = target_axis_score(side, neighbor_centers[b], graph.ports[b].order);
+                crate::geom::math::cmp_f32(ca, cb)
+            } else {
+                core::cmp::Ordering::Equal
+            };
+            ord.then_with(|| graph.ports[a].order.cmp(&graph.ports[b].order))
+                .then_with(|| graph.ports[a].id.cmp(&graph.ports[b].id))
+        });
 
         let count = bucket.len() as f32;
         for (slot, &port_idx) in bucket.iter().enumerate() {

@@ -25,6 +25,13 @@ pub(crate) fn clamp_f32(x: f32, min: f32, max: f32) -> f32 {
     }
 }
 
+/// Shared non-inlined `f32::total_cmp` wrapper to avoid repeating bit-twiddling
+/// comparison code at every `sort_by` closure in WASM.
+#[inline(never)]
+pub(crate) fn cmp_f32(a: f32, b: f32) -> core::cmp::Ordering {
+    a.total_cmp(&b)
+}
+
 /// `no_std`-safe Newton–Raphson square root for non-negative `f32`.
 pub(crate) fn sqrt_f32(x: f32) -> f32 {
     if x <= 0.0 || !x.is_finite() {

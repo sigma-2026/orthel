@@ -3,7 +3,6 @@
 use alloc::vec::Vec;
 
 use crate::geom::Rect;
-use crate::index::SortedMap;
 use crate::model::{Graph, Group, GroupBounds, NodePlacement};
 
 /// Look up the direct parent group of `gid` from `groups` without allocating a map.
@@ -114,29 +113,34 @@ pub(crate) fn compute_group_bounds(
     placed_nodes: &[NodePlacement],
     group_padding: f32,
 ) -> Vec<GroupBounds> {
-    let mut raw_bounds: SortedMap<u32, Rect> = SortedMap::new();
+    let mut raw_ids: Vec<u32> = Vec::new();
+    let mut raw_rects: Vec<Rect> = Vec::new();
 
     for (idx, node) in graph.nodes.iter().enumerate() {
         if let Some(gid) = node.group_id {
             let np = &placed_nodes[idx];
             let node_rect = Rect::from_xywh(np.x, np.y, np.width, np.height);
-            let entry = raw_bounds.entry_or_insert_with(gid, || node_rect);
-            entry.expand(node_rect);
+            if let Some(pos) = raw_ids.iter().position(|&id| id == gid) {
+                raw_rects[pos].expand(node_rect);
+            } else {
+                raw_ids.push(gid);
+                raw_rects.push(node_rect);
+            }
         }
     }
 
-    if raw_bounds.is_empty() {
+    if raw_ids.is_empty() {
         return Vec::new();
     }
 
-    // Collect every active group plus all ancestors, paired with nesting depth.
-    let mut active: Vec<(u32, usize)> = Vec::new();
-    for &(gid, _) in raw_bounds.iter() {
+    // Collect every active group plus all ancestors, paired with nesting depth (`(gid, depth)`).
+    let mut active: Vec<(u32, u32)> = Vec::new();
+    for &gid in &raw_ids {
         let mut cur = gid;
         let mut steps = 0;
         loop {
             if !active.iter().any(|&(id, _)| id == cur) {
-                active.push((cur, group_depth(&graph.groups, cur)));
+                active.push((cur, group_depth(&graph.groups, cur) as u32));
             }
             let Some(p) = parent_of(&graph.groups, cur) else {
                 break;
@@ -162,10 +166,11 @@ pub(crate) fn compute_group_bounds(
     }
 
     let mut final_bounds: Vec<GroupBounds> = Vec::with_capacity(active.len());
-    for (gid, _) in active {
-        let Some(&rect) = raw_bounds.get(&gid) else {
+    for &(gid, _) in &active {
+        let Some(pos) = raw_ids.iter().position(|&id| id == gid) else {
             continue;
         };
+        let rect = raw_rects[pos];
         let (x, y, width, height) = rect.padded(group_padding);
         let padded_rect = Rect::from_xywh(x, y, width, height);
         final_bounds.push(GroupBounds {
@@ -177,8 +182,12 @@ pub(crate) fn compute_group_bounds(
         });
 
         if let Some(parent) = parent_of(&graph.groups, gid) {
-            let parent_entry = raw_bounds.entry_or_insert_with(parent, || padded_rect);
-            parent_entry.expand(padded_rect);
+            if let Some(p_pos) = raw_ids.iter().position(|&id| id == parent) {
+                raw_rects[p_pos].expand(padded_rect);
+            } else {
+                raw_ids.push(parent);
+                raw_rects.push(padded_rect);
+            }
         }
     }
 

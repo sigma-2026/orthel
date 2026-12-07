@@ -97,7 +97,7 @@ fn longest_path_ranks(
             layer_of_node[u] = hint as usize;
         } else if ctx.options.stability_weight > 0.0 && in_deg[u] == 0 && out_deg[u] == 0 {
             if let Some(prev) = ctx.mental_map.get(node.id) {
-                layer_of_node[u] = prev.layer as usize;
+                layer_of_node[u] = (prev.layer as usize).min(real_count.saturating_add(64));
             }
         }
         if in_deg[u] == 0 {
@@ -319,7 +319,9 @@ fn run_network_simplex(
             &mut dfs_stack,
         );
 
-        sub_net.copy_from_slice(&net);
+        for (d, &s) in sub_net.iter_mut().zip(&net) {
+            *d = s;
+        }
         let mut best_leave = None;
         let mut min_cut = 0_i32;
 

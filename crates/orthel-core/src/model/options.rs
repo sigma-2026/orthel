@@ -2,6 +2,12 @@
 
 use crate::geom::Direction;
 
+/// Maximum permitted `crossing_sweeps` accepted by [`crate::layout`] validation.
+///
+/// Caps Stage 3 barycenter sweeps to prevent CPU spin denial-of-service from untrusted or
+/// malformed binary `OTHL` v1 headers while remaining far above practical values.
+pub const MAX_CROSSING_SWEEPS: u32 = 256;
+
 /// High-level layout algorithm selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]

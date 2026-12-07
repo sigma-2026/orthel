@@ -105,17 +105,12 @@ impl<'a> BkGraph<'a> {
         }
 
         for v in 0..total_count {
-            let up = upper_nbrs.row_mut(v);
-            if up.len() > 1 {
-                sort_by(up, |&(a, _), &(b, _)| {
-                    pos_in_layer[a as usize].cmp(&pos_in_layer[b as usize])
-                });
-            }
-            let lo = lower_nbrs.row_mut(v);
-            if lo.len() > 1 {
-                sort_by(lo, |&(a, _), &(b, _)| {
-                    pos_in_layer[a as usize].cmp(&pos_in_layer[b as usize])
-                });
+            for slice in [upper_nbrs.row_mut(v), lower_nbrs.row_mut(v)] {
+                if slice.len() > 1 {
+                    sort_by(slice, |&(a, _), &(b, _)| {
+                        pos_in_layer[a as usize].cmp(&pos_in_layer[b as usize])
+                    });
+                }
             }
         }
 
@@ -518,7 +513,7 @@ fn apply_mental_map_damping(
         return;
     }
 
-    sort_by(&mut deltas, f32::total_cmp);
+    sort_by(&mut deltas, |&a, &b| crate::geom::math::cmp_f32(a, b));
     let median_delta = deltas[deltas.len() / 2];
     for c in centers.iter_mut() {
         *c += median_delta;
