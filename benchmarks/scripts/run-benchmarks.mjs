@@ -18,7 +18,8 @@ import zlib from "node:zlib";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
-const { initOrthel, toPreviousLayout } = await import("orthel");
+const { decodeResponse, decodeResponseView, encodeRequest, initOrthel, toPreviousLayout } =
+  await import("orthel");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const WASM_PATH = path.join(ROOT, "packages/orthel/wasm/orthel.wasm");
@@ -146,6 +147,44 @@ for (const algorithm of ["layered", "tree", "force"]) {
     `${algorithm.padEnd(8)} : ${ms.toFixed(2)} ms | canvas=${out.width.toFixed(0)}x${out.height.toFixed(0)} | nodes=${out.nodes.length} | edges=${out.edges.length}`,
   );
 }
+
+// Zero-Copy TypedArray View API vs Object API on 2,000 nodes
+const g2000 = generateLayeredWorkflow(2000, 3000);
+engine.layout(g2000, { direction: "right" });
+engine.layoutView(g2000, { direction: "right" });
+
+const tObj0 = performance.now();
+for (let r = 0; r < 5; r++) engine.layout(g2000, { direction: "right" });
+const obj2000Ms = (performance.now() - tObj0) / 5;
+
+const tView0 = performance.now();
+let lastView;
+for (let r = 0; r < 5; r++) lastView = engine.layoutView(g2000, { direction: "right" });
+const view2000Ms = (performance.now() - tView0) / 5;
+
+const raw2000 = engine.layoutRaw(encodeRequest(g2000, { direction: "right" }));
+for (let r = 0; r < 20; r++) {
+  decodeResponse(raw2000);
+  decodeResponseView(raw2000);
+}
+const tdObj0 = performance.now();
+for (let r = 0; r < 200; r++) decodeResponse(raw2000);
+const decObjMs = (performance.now() - tdObj0) / 200;
+
+const tdView0 = performance.now();
+for (let r = 0; r < 200; r++) decodeResponseView(raw2000);
+const decViewMs = (performance.now() - tdView0) / 200;
+
+console.log("\n=== Zero-Copy TypedArray View API (2,000 nodes / 2,988 edges) ===");
+console.log(
+  `layout()           : ${obj2000Ms.toFixed(2)} ms (JS object graph)`,
+);
+console.log(
+  `layoutView()       : ${view2000Ms.toFixed(2)} ms (SoA TypedArrays, ${lastView.edgePoints.length / 2} polyline points, 0 point objects)`,
+);
+console.log(
+  `decodeResponse     : ${decObjMs.toFixed(3)} ms vs decodeResponseView: ${decViewMs.toFixed(3)} ms (${(decObjMs / decViewMs).toFixed(2)}x faster decode)`,
+);
 
 // 100-iteration WASM Allocator Stability Check
 const g50 = generateLayeredWorkflow(50, 3030);

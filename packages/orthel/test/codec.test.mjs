@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 const {
   decodeRequest,
   decodeResponse,
+  decodeResponseView,
   edgeMidpoint,
   encodeRequest,
   OTHL_MAGIC,
@@ -70,6 +71,19 @@ test("decodeResponse rejects invalid magic and truncated buffers with structured
   view.setUint32(4, 99, true);
   assert.throws(
     () => decodeResponse(badVersion),
+    (err) => err instanceof OrthelError && err.code === "ABI_MISMATCH",
+  );
+
+  assert.throws(
+    () => decodeResponseView(new Uint8Array(8)),
+    (err) => err instanceof OrthelError && err.code === "TRUNCATED_BUFFER",
+  );
+  assert.throws(
+    () => decodeResponseView(badMagic),
+    (err) => err instanceof OrthelError && err.code === "INVALID_RESPONSE",
+  );
+  assert.throws(
+    () => decodeResponseView(badVersion),
     (err) => err instanceof OrthelError && err.code === "ABI_MISMATCH",
   );
 });

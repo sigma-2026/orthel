@@ -45,6 +45,7 @@ import {
   type OrthelOptions,
   type OrthelPort,
   type OrthelResult,
+  type OrthelResultView,
   type Point,
   type PortPlacement,
   type PreviousNodePos,
@@ -493,4 +494,197 @@ export function decodeResponse(bytes: Uint8Array): OrthelResult {
   }
 
   return { width, height, nodes, ports, edges, groups, metrics };
+}
+
+/**
+ * Decode an `OTHL` v1 binary response into a flat Structure-of-Arrays `OrthelResultView`
+ * backed strictly by TypedArrays — zero per-node or per-point JS object allocations.
+ */
+export function decodeResponseView(bytes: Uint8Array): OrthelResultView {
+  const byteLength = bytes.byteLength;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, byteLength);
+  if (byteLength < RESP_HEADER_BYTES) {
+    throw new OrthelError(
+      "TRUNCATED_BUFFER",
+      `orthel: unexpected end of OTHL response (need ${RESP_HEADER_BYTES} bytes at offset 0)`,
+    );
+  }
+
+  let off = 0;
+  const magic = dv.getUint32(off, true);
+  off += 4;
+  if (magic !== OTHL_MAGIC) {
+    throw new OrthelError(
+      "INVALID_RESPONSE",
+      `orthel: invalid OTHL magic 0x${magic.toString(16)}`,
+    );
+  }
+  const version = dv.getUint32(off, true);
+  off += 4;
+  if (version !== OTHL_VERSION) {
+    throw new OrthelError("ABI_MISMATCH", `orthel: unsupported OTHL ABI version ${version}`);
+  }
+
+  const width = dv.getFloat32(off, true);
+  const height = dv.getFloat32(off + 4, true);
+  const nodeCount = dv.getUint32(off + 8, true);
+  const portCount = dv.getUint32(off + 12, true);
+  const edgeCount = dv.getUint32(off + 16, true);
+  const groupCount = dv.getUint32(off + 20, true);
+  const metrics = {
+    layerCount: dv.getUint32(off + 24, true),
+    reversedEdges: dv.getUint32(off + 28, true),
+    crossings: dv.getUint32(off + 32, true),
+    meanDisplacement: dv.getFloat32(off + 36, true),
+  };
+  off = RESP_HEADER_BYTES;
+
+  const nodesBytes = nodeCount * RESP_NODE_BYTES;
+  if (off + nodesBytes > byteLength) {
+    throw new OrthelError(
+      "TRUNCATED_BUFFER",
+      `orthel: unexpected end of OTHL response (need ${nodesBytes} bytes at offset ${off})`,
+    );
+  }
+  const nodeIds = new Uint32Array(nodeCount);
+  const nodeBoxes = new Float32Array(nodeCount * 4);
+  const nodeLayers = new Uint32Array(nodeCount);
+  const nodeOrders = new Uint32Array(nodeCount);
+  for (let i = 0; i < nodeCount; i++) {
+    nodeIds[i] = dv.getUint32(off, true);
+    const b = i * 4;
+    nodeBoxes[b] = dv.getFloat32(off + 4, true);
+    nodeBoxes[b + 1] = dv.getFloat32(off + 8, true);
+    nodeBoxes[b + 2] = dv.getFloat32(off + 12, true);
+    nodeBoxes[b + 3] = dv.getFloat32(off + 16, true);
+    nodeLayers[i] = dv.getUint32(off + 20, true);
+    nodeOrders[i] = dv.getUint32(off + 24, true);
+    off += RESP_NODE_BYTES;
+  }
+
+  const portsBytes = portCount * RESP_PORT_BYTES;
+  if (off + portsBytes > byteLength) {
+    throw new OrthelError(
+      "TRUNCATED_BUFFER",
+      `orthel: unexpected end of OTHL response (need ${portsBytes} bytes at offset ${off})`,
+    );
+  }
+  const portIds = new Uint32Array(portCount);
+  const portNodeIndices = new Uint32Array(portCount);
+  const portSides = new Uint8Array(portCount);
+  const portCoords = new Float32Array(portCount * 2);
+  for (let i = 0; i < portCount; i++) {
+    portIds[i] = dv.getUint32(off, true);
+    portNodeIndices[i] = dv.getUint32(off + 4, true);
+    portSides[i] = dv.getUint32(off + 8, true) & 0xff;
+    const c = i * 2;
+    portCoords[c] = dv.getFloat32(off + 12, true);
+    portCoords[c + 1] = dv.getFloat32(off + 16, true);
+    off += RESP_PORT_BYTES;
+  }
+
+  // Pass 1 over edges: validate bounds and compute exact total point count for single-alloc TypedArray.
+  const edgesStart = off;
+  let totalPoints = 0;
+  for (let i = 0; i < edgeCount; i++) {
+    if (off + RESP_EDGE_HEADER_BYTES > byteLength) {
+      throw new OrthelError(
+        "TRUNCATED_BUFFER",
+        `orthel: unexpected end of OTHL response (need ${RESP_EDGE_HEADER_BYTES} bytes at offset ${off})`,
+      );
+    }
+    const flags = dv.getUint32(off + 4, true);
+    const ptCount = dv.getUint32(off + 8, true);
+    off += RESP_EDGE_HEADER_BYTES;
+    const extraBytes =
+      ptCount * RESP_POINT_BYTES + ((flags & RESP_EDGE_FLAG_LABEL_POS) !== 0 ? RESP_LABEL_POS_BYTES : 0);
+    if (off + extraBytes > byteLength) {
+      throw new OrthelError(
+        "TRUNCATED_BUFFER",
+        `orthel: unexpected end of OTHL response (need ${extraBytes} bytes at offset ${off})`,
+      );
+    }
+    totalPoints += ptCount;
+    off += extraBytes;
+  }
+
+  // Pass 2 over edges: bounds already verified — tight unchecked loop into dense TypedArrays.
+  const edgeIds = new Uint32Array(edgeCount);
+  const edgeFlags = new Uint32Array(edgeCount);
+  const edgePointOffsets = new Uint32Array(edgeCount + 1);
+  const edgePoints = new Float32Array(totalPoints * 2);
+  const edgeLabelPositions = new Float32Array(edgeCount * 2);
+  let eOff = edgesStart;
+  let ptCursor = 0;
+  for (let i = 0; i < edgeCount; i++) {
+    edgeIds[i] = dv.getUint32(eOff, true);
+    const flags = dv.getUint32(eOff + 4, true);
+    edgeFlags[i] = flags;
+    const ptCount = dv.getUint32(eOff + 8, true);
+    eOff += RESP_EDGE_HEADER_BYTES;
+    edgePointOffsets[i] = ptCursor;
+    let dst = ptCursor * 2;
+    const ptEnd = dst + ptCount * 2;
+    while (dst < ptEnd) {
+      edgePoints[dst] = dv.getFloat32(eOff, true);
+      edgePoints[dst + 1] = dv.getFloat32(eOff + 4, true);
+      dst += 2;
+      eOff += RESP_POINT_BYTES;
+    }
+    ptCursor += ptCount;
+    const lIdx = i * 2;
+    if ((flags & RESP_EDGE_FLAG_LABEL_POS) !== 0) {
+      edgeLabelPositions[lIdx] = dv.getFloat32(eOff, true);
+      edgeLabelPositions[lIdx + 1] = dv.getFloat32(eOff + 4, true);
+      eOff += RESP_LABEL_POS_BYTES;
+    } else {
+      edgeLabelPositions[lIdx] = Number.NaN;
+      edgeLabelPositions[lIdx + 1] = Number.NaN;
+    }
+  }
+  edgePointOffsets[edgeCount] = ptCursor;
+
+  const groupsBytes = groupCount * RESP_GROUP_BYTES;
+  if (off + groupsBytes > byteLength) {
+    throw new OrthelError(
+      "TRUNCATED_BUFFER",
+      `orthel: unexpected end of OTHL response (need ${groupsBytes} bytes at offset ${off})`,
+    );
+  }
+  const groupIds = new Uint32Array(groupCount);
+  const groupBoxes = new Float32Array(groupCount * 4);
+  for (let i = 0; i < groupCount; i++) {
+    groupIds[i] = dv.getUint32(off, true);
+    const g = i * 4;
+    groupBoxes[g] = dv.getFloat32(off + 4, true);
+    groupBoxes[g + 1] = dv.getFloat32(off + 8, true);
+    groupBoxes[g + 2] = dv.getFloat32(off + 12, true);
+    groupBoxes[g + 3] = dv.getFloat32(off + 16, true);
+    off += RESP_GROUP_BYTES;
+  }
+
+  return {
+    width,
+    height,
+    nodeCount,
+    portCount,
+    edgeCount,
+    groupCount,
+    metrics,
+    nodeIds,
+    nodeBoxes,
+    nodeLayers,
+    nodeOrders,
+    portIds,
+    portNodeIndices,
+    portSides,
+    portCoords,
+    edgeIds,
+    edgeFlags,
+    edgePointOffsets,
+    edgePoints,
+    edgeLabelPositions,
+    groupIds,
+    groupBoxes,
+  };
 }

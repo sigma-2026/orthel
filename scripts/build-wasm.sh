@@ -10,13 +10,18 @@ if [[ "${1:-}" == "--simd" ]]; then
   SIMD_MODE=true
 fi
 
+REMAP_FLAGS="--remap-path-prefix=${ROOT_DIR}=."
+if [[ -n "${HOME:-}" ]]; then
+  REMAP_FLAGS="${REMAP_FLAGS} --remap-path-prefix=${HOME}=~"
+fi
+
 if [[ "${SIMD_MODE}" == "true" ]]; then
   FINAL_WASM="${OUT_DIR}/orthel-simd.wasm"
-  BUILD_RUSTFLAGS="-C target-feature=+simd128 -C link-arg=--gc-sections -C link-arg=--strip-all"
+  BUILD_RUSTFLAGS="-C target-feature=+simd128 -C link-arg=--gc-sections -C link-arg=--strip-all ${REMAP_FLAGS}"
   echo "[orthel] Building OPTIONAL simd128 orthel-wasm -> ${FINAL_WASM}..."
 else
   FINAL_WASM="${OUT_DIR}/orthel.wasm"
-  BUILD_RUSTFLAGS="-C link-arg=--gc-sections -C link-arg=--strip-all"
+  BUILD_RUSTFLAGS="-C link-arg=--gc-sections -C link-arg=--strip-all ${REMAP_FLAGS}"
   echo "[orthel] Building baseline MVP orthel-wasm (profile: wasm-release)..."
 fi
 
@@ -31,12 +36,16 @@ RUSTFLAGS="${BUILD_RUSTFLAGS}" cargo build \
 if command -v wasm-opt >/dev/null 2>&1; then
   COMMON_WASM_OPT_FLAGS=(
     -Oz
+    --converge
+    --one-caller-inline-max-function-size=10
+    --merge-similar-functions
     --enable-bulk-memory
     --enable-nontrapping-float-to-int
     --enable-sign-ext
     --enable-mutable-globals
     --strip-debug
     --strip-producers
+    --strip-target-features
   )
   if [[ "${SIMD_MODE}" == "true" ]]; then
     echo "[orthel] Running wasm-opt -Oz --enable-simd..."

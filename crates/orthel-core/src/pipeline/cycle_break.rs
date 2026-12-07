@@ -7,6 +7,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::index::Csr;
 use crate::model::Edge;
 
 use super::ir::{AcyclicGraph, PipelineContext, WorkingEdge};
@@ -26,21 +27,27 @@ impl CycleBreaker for GreedyFasCycleBreaker {
 ///
 /// Self-loops are preserved and marked `is_self_loop = true` without altering DAG acyclicity.
 pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> AcyclicGraph {
-    let mut out_adj: Vec<Vec<usize>> = vec![Vec::new(); node_count];
-    let mut in_adj: Vec<Vec<usize>> = vec![Vec::new(); node_count];
     let mut out_deg = vec![0_usize; node_count];
     let mut in_deg = vec![0_usize; node_count];
 
     for edge in edges {
         let u = edge.source_node as usize;
         let v = edge.target_node as usize;
-        if u == v {
-            continue;
+        if u != v {
+            out_deg[u] += 1;
+            in_deg[v] += 1;
         }
-        out_adj[u].push(v);
-        in_adj[v].push(u);
-        out_deg[u] += 1;
-        in_deg[v] += 1;
+    }
+
+    let (mut out_adj, mut out_cur) = Csr::allocate(&out_deg, 0_usize);
+    let (mut in_adj, mut in_cur) = Csr::allocate(&in_deg, 0_usize);
+    for edge in edges {
+        let u = edge.source_node as usize;
+        let v = edge.target_node as usize;
+        if u != v {
+            out_adj.push_at(&mut out_cur, u, v);
+            in_adj.push_at(&mut in_cur, v, u);
+        }
     }
 
     let mut active = vec![true; node_count];
@@ -66,7 +73,7 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
             active[u] = false;
             remaining -= 1;
             right_seq.push(u);
-            for &pred in &in_adj[u] {
+            for &pred in in_adj.row(u) {
                 if active[pred] {
                     out_deg[pred] -= 1;
                     if out_deg[pred] == 0 {
@@ -83,7 +90,7 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
             active[u] = false;
             remaining -= 1;
             left_seq.push(u);
-            for &succ in &out_adj[u] {
+            for &succ in out_adj.row(u) {
                 if active[succ] {
                     in_deg[succ] -= 1;
                     if in_deg[succ] == 0 {
@@ -98,7 +105,7 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
             active[best_u] = false;
             remaining -= 1;
             left_seq.push(best_u);
-            for &succ in &out_adj[best_u] {
+            for &succ in out_adj.row(best_u) {
                 if active[succ] {
                     in_deg[succ] -= 1;
                     if in_deg[succ] == 0 {
@@ -106,7 +113,7 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
                     }
                 }
             }
-            for &pred in &in_adj[best_u] {
+            for &pred in in_adj.row(best_u) {
                 if active[pred] {
                     out_deg[pred] -= 1;
                     if out_deg[pred] == 0 {

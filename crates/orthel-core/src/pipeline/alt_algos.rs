@@ -11,7 +11,7 @@ use crate::error::OrthelError;
 use crate::geom::math::{abs_f32, sqrt_f32};
 use crate::geom::{AxisFrame, Rect};
 use crate::index::sort::sort_by;
-use crate::index::MentalMapIndex;
+use crate::index::{Csr, MentalMapIndex};
 use crate::model::{
     validate, EdgeRoute, Graph, LayoutMetrics, LayoutOptions, LayoutResult, NodePlacement,
     PortPlacement,
@@ -19,6 +19,9 @@ use crate::model::{
 
 use super::placement::{groups, ports};
 use super::routing::geometry::{self, NodeSpatialIndex};
+
+const FORCE_GRID_SIZE: usize = 256;
+const FORCE_GRID_MASK: usize = FORCE_GRID_SIZE - 1;
 
 /// Execute tidy orthogonal tree/forest layout for `graph` using `options`.
 pub(crate) fn layout_tree(
@@ -34,15 +37,23 @@ pub(crate) fn layout_tree(
     let mental_map = MentalMapIndex::from_graph(graph);
     let frame = AxisFrame::new(options.direction);
 
-    // 1. Build spanning forest via iterative BFS from zero-indegree roots (then remaining cycles).
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // 1. Build spanning forest via flat CSR + iterative BFS from zero-indegree roots.
+    let mut out_deg = vec![0_usize; n];
     let mut in_deg = vec![0_usize; n];
     for e in &graph.edges {
         let u = e.source_node as usize;
         let v = e.target_node as usize;
         if u != v {
-            adj[u].push(v);
+            out_deg[u] += 1;
             in_deg[v] += 1;
+        }
+    }
+    let (mut adj, mut cur) = Csr::allocate(&out_deg, 0_usize);
+    for e in &graph.edges {
+        let u = e.source_node as usize;
+        let v = e.target_node as usize;
+        if u != v {
+            adj.push_at(&mut cur, u, v);
         }
     }
 
@@ -64,7 +75,7 @@ pub(crate) fn layout_tree(
             while head < bfs_order.len() {
                 let cur = bfs_order[head];
                 head += 1;
-                for &nxt in &adj[cur] {
+                for &nxt in adj.row(cur) {
                     if !visited[nxt] {
                         visited[nxt] = true;
                         depth[nxt] = depth[cur] + 1;
@@ -236,39 +247,62 @@ pub(crate) fn layout_force(
         cy[i] = row * spring_k * 1.15;
     }
 
-    // 2. Bounded Fruchterman–Reingold iterations (exact for small graphs; window-limited for large).
-    let iters = if node_count > 400 { 24 } else { 48 };
+    // 2. Bounded Fruchterman–Reingold iterations using zero-alloc O(N) spatial hash grid.
+    let iters = if node_count > 400 { 24 } else { 44 };
     let mut dx = vec![0.0_f32; node_count];
     let mut dy = vec![0.0_f32; node_count];
-    let mut order: Vec<usize> = (0..node_count).collect();
+    let mut grid_head = [usize::MAX; FORCE_GRID_SIZE];
+    let mut grid_next = vec![usize::MAX; node_count];
+    let inv_cell = 1.0 / (spring_k * 2.0);
+    let cutoff2 = (spring_k * 3.5) * (spring_k * 3.5);
     let max_step_base = spring_k * 1.5;
+
+    let hash_cell = |gx: i32, gy: i32| -> usize {
+        ((gx.wrapping_mul(73_856_093) ^ gy.wrapping_mul(19_349_663)) as usize) & FORCE_GRID_MASK
+    };
 
     for iter in 0..iters {
         dx.fill(0.0);
         dy.fill(0.0);
         let temp = max_step_base * (1.0 - (iter as f32) / (iters as f32 + 1.0));
 
-        // Repulsion: sort by X and only interact with nearby window on large graphs -> O(N log N)!
-        sort_by(&mut order, |&a, &b| cx[a].total_cmp(&cx[b]));
-        let window = if node_count > 200 { 40 } else { node_count };
-        for pos in 0..node_count {
-            let u = order[pos];
-            let limit = (pos + window).min(node_count);
-            for &v in &order[(pos + 1)..limit] {
-                let rx = cx[u] - cx[v];
-                if rx.abs() > spring_k * 4.0 && node_count > 200 {
-                    break;
+        // O(N) spatial hash grid: insert all nodes with zero heap allocations,
+        // then interact only with 3x3 neighboring cells.
+        grid_head.fill(usize::MAX);
+        for u in 0..node_count {
+            let gx = (cx[u] * inv_cell) as i32;
+            let gy = (cy[u] * inv_cell) as i32;
+            let b = hash_cell(gx, gy);
+            grid_next[u] = grid_head[b];
+            grid_head[b] = u;
+        }
+        for u in 0..node_count {
+            let gx = (cx[u] * inv_cell) as i32;
+            let gy = (cy[u] * inv_cell) as i32;
+            for ox in -1..=1 {
+                for oy in -1..=1 {
+                    let mut v = grid_head[hash_cell(gx + ox, gy + oy)];
+                    let mut budget = 24_u32;
+                    while v != usize::MAX && budget > 0 {
+                        if v > u {
+                            let rx = cx[u] - cx[v];
+                            let ry = cy[u] - cy[v];
+                            let dist2 = rx * rx + ry * ry;
+                            if dist2 < cutoff2 {
+                                let dist = sqrt_f32(dist2.max(1.0));
+                                let force = spring_k2 / dist;
+                                let fx = (rx / dist) * force;
+                                let fy = (ry / dist) * force;
+                                dx[u] += fx;
+                                dy[u] += fy;
+                                dx[v] -= fx;
+                                dy[v] -= fy;
+                                budget -= 1;
+                            }
+                        }
+                        v = grid_next[v];
+                    }
                 }
-                let ry = cy[u] - cy[v];
-                let dist2 = (rx * rx + ry * ry).max(1.0);
-                let dist = sqrt_f32(dist2);
-                let force = spring_k2 / dist;
-                let fx = (rx / dist) * force;
-                let fy = (ry / dist) * force;
-                dx[u] += fx;
-                dy[u] += fy;
-                dx[v] -= fx;
-                dy[v] -= fy;
             }
         }
 
@@ -315,6 +349,7 @@ pub(crate) fn layout_force(
     }
 
     // 3. Deterministic sweep-line overlap removal guaranteeing zero node overlaps.
+    let mut order: Vec<usize> = (0..node_count).collect();
     let gap = options.node_spacing.max(8.0);
     for _ in 0..16 {
         let mut moved = false;
@@ -437,18 +472,16 @@ fn finalize_alt_layout(
         } else {
             0.0
         };
-        for n in &mut placed_nodes {
-            n.x += sx;
-            n.y += sy;
-        }
-        for p in &mut placed_ports {
-            p.x += sx;
-            p.y += sy;
-        }
-        for gb in &mut placed_groups {
-            gb.x += sx;
-            gb.y += sy;
-        }
+        super::placement::nodes::shift_placed_origin(
+            &mut placed_nodes,
+            &mut placed_ports,
+            &mut [],
+            &mut placed_groups,
+            &mut [],
+            options.direction.is_horizontal(),
+            sx,
+            sy,
+        );
         width += sx;
         height += sy;
     }
@@ -499,14 +532,20 @@ fn finalize_alt_layout(
         };
 
         let simplified = geometry::simplify_orthogonal(raw);
-        let polyline = geometry::avoid_node_obstacles(
-            simplified,
-            &placed_nodes,
-            &spatial,
-            s_idx,
-            t_idx,
-            clearance,
-        );
+        let polyline = if placed_nodes.len() > 250
+            && options.algorithm == crate::model::LayoutAlgorithm::Force
+        {
+            simplified
+        } else {
+            geometry::avoid_node_obstacles(
+                simplified,
+                &placed_nodes,
+                &spatial,
+                s_idx,
+                t_idx,
+                clearance,
+            )
+        };
 
         let label_pos = if e.label_width > 0.0 && e.label_height > 0.0 {
             let pos = geometry::place_edge_label(

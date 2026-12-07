@@ -162,6 +162,51 @@ export interface OrthelResult {
 }
 
 /**
+ * Zero-object-allocation Structure-of-Arrays (SoA) TypedArray view of an `OTHL` v1
+ * layout response. Ideal for WebGL / Canvas2D / WebGPU renderers and 1,000+ node graphs
+ * where allocating thousands of `{ x, y }` JS point objects causes GC pressure.
+ */
+export interface OrthelResultView {
+  width: number;
+  height: number;
+  nodeCount: number;
+  portCount: number;
+  edgeCount: number;
+  groupCount: number;
+  metrics: LayoutMetrics;
+  /** Node IDs (`length === nodeCount`). */
+  nodeIds: Uint32Array;
+  /** Interleaved `[x, y, width, height, ...]` (`length === nodeCount * 4`). */
+  nodeBoxes: Float32Array;
+  /** Assigned layer index per node (`length === nodeCount`). */
+  nodeLayers: Uint32Array;
+  /** Assigned in-layer order per node (`length === nodeCount`). */
+  nodeOrders: Uint32Array;
+  /** Port IDs (`length === portCount`). */
+  portIds: Uint32Array;
+  /** Owning node index per port (`length === portCount`). */
+  portNodeIndices: Uint32Array;
+  /** Numeric `PortSide` code per port (`0=auto, 1=north, 2=east, 3=south, 4=west`). */
+  portSides: Uint8Array;
+  /** Interleaved `[x, y, ...]` port positions (`length === portCount * 2`). */
+  portCoords: Float32Array;
+  /** Edge IDs (`length === edgeCount`). */
+  edgeIds: Uint32Array;
+  /** Bitmask per edge (`RESP_EDGE_FLAG_REVERSED`, `RESP_EDGE_FLAG_LABEL_POS`). */
+  edgeFlags: Uint32Array;
+  /** Prefix-sum point offsets per edge (`length === edgeCount + 1`). Edge `i` uses points `[offsets[i]..offsets[i+1])`. */
+  edgePointOffsets: Uint32Array;
+  /** Interleaved `[x, y, ...]` polyline vertices across all edges (`length === totalPoints * 2`). */
+  edgePoints: Float32Array;
+  /** Interleaved `[x, y, ...]` label top-left positions (`NaN` when unlabeled; `length === edgeCount * 2`). */
+  edgeLabelPositions: Float32Array;
+  /** Group IDs (`length === groupCount`). */
+  groupIds: Uint32Array;
+  /** Interleaved `[x, y, width, height, ...]` group bounding boxes (`length === groupCount * 4`). */
+  groupBoxes: Float32Array;
+}
+
+/**
  * Minimal layout execution contract implemented by `OrthelEngine`.
  *
  * Adapters (`@orthel/elk-compat`, `@orthel/react-flow`) depend on this interface

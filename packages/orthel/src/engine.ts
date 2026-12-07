@@ -1,4 +1,4 @@
-import { decodeResponse, encodeRequest } from "./codec.js";
+import { decodeResponse, decodeResponseView, encodeRequest } from "./codec.js";
 import { OrthelError } from "./errors.js";
 import { OTHL_VERSION, WASM_STATUS } from "./protocol.js";
 import type {
@@ -6,6 +6,7 @@ import type {
   OrthelGraph,
   OrthelOptions,
   OrthelResult,
+  OrthelResultView,
   PreviousLayout,
 } from "./types.js";
 
@@ -41,11 +42,10 @@ export class OrthelEngine implements LayoutRunner {
   }
 
   /**
-   * Execute layout directly on raw `OTHL` v1 binary request bytes and return a
-   * standalone copied `OTHL` v1 response `Uint8Array` (ideal for zero-copy
-   * `Transferable ArrayBuffer` Web Worker bridges).
+   * Internal zero-copy helper: executes `orthel_layout` and passes a live linear-memory
+   * view of the response buffer to `consume` before freeing the input buffer.
    */
-  layoutRaw(requestBytes: Uint8Array): Uint8Array {
+  #runWithResponseView<T>(requestBytes: Uint8Array, consume: (view: Uint8Array) => T): T {
     const ptr = this.#exports.orthel_alloc(requestBytes.byteLength);
     try {
       const mem = new Uint8Array(this.#exports.memory.buffer, ptr, requestBytes.byteLength);
@@ -64,10 +64,19 @@ export class OrthelEngine implements LayoutRunner {
       const resPtr = this.#exports.orthel_result_ptr();
       const resLen = this.#exports.orthel_result_len();
       const view = new Uint8Array(this.#exports.memory.buffer, resPtr, resLen);
-      return view.slice();
+      return consume(view);
     } finally {
       this.#exports.orthel_dealloc(ptr, requestBytes.byteLength);
     }
+  }
+
+  /**
+   * Execute layout directly on raw `OTHL` v1 binary request bytes and return a
+   * standalone copied `OTHL` v1 response `Uint8Array` (ideal for zero-copy
+   * `Transferable ArrayBuffer` Web Worker bridges).
+   */
+  layoutRaw(requestBytes: Uint8Array): Uint8Array {
+    return this.#runWithResponseView(requestBytes, (view) => view.slice());
   }
 
   /**
@@ -75,8 +84,17 @@ export class OrthelEngine implements LayoutRunner {
    */
   layout(graph: OrthelGraph, options: OrthelOptions = {}): OrthelResult {
     const req = encodeRequest(graph, options);
-    const resBytes = this.layoutRaw(req);
-    return decodeResponse(resBytes);
+    return this.#runWithResponseView(req, decodeResponse);
+  }
+
+  /**
+   * Run layout and decode directly from WASM linear memory into dense TypedArrays
+   * (`OrthelResultView`) with zero intermediate buffer copy and zero per-point JS
+   * object allocations — ideal for high-FPS Canvas2D / WebGL / WebGPU renderers.
+   */
+  layoutView(graph: OrthelGraph, options: OrthelOptions = {}): OrthelResultView {
+    const req = encodeRequest(graph, options);
+    return this.#runWithResponseView(req, decodeResponseView);
   }
 }
 

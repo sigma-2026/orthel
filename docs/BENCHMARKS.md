@@ -47,16 +47,18 @@ $$\text{Mean Displacement} = \frac{1}{|V_{\text{prev}}|} \sum_{v \in V_{\text{pr
 
 ## 4. Ultra-Large Graph Scaling & Network Simplex Impact (`pnpm run bench`)
 
-Measured end-to-end (TS -> `OTHL` v1 -> `orthel.wasm` 88.95 KB raw / 39.31 KB gzip -> TS):
+Measured end-to-end (TS -> `OTHL` v1 -> `orthel.wasm` **92.40 KB raw / 39.81 KB gzip** -> TS):
 
 | Nodes | Edges | Avg Time (ms) | Layers | Crossings | Total Bends | Total Edge Length |
 |------:|------:|--------------:|-------:|----------:|------------:|------------------:|
-|    10 |    13 |          0.08 |      6 |         0 |          24 |             1,948 |
-|    50 |    76 |          0.46 |     17 |        13 |         172 |            18,682 |
-|   200 |   298 |          1.92 |     69 |        57 |         650 |            71,502 |
-|   500 |   744 |          7.09 |    177 |       113 |        1570 |           184,337 |
-| 1,000 | 1,510 |         23.80 |    356 |       254 |        3232 |           401,830 |
-| 2,000 | 2,988 |         79.23 |    743 |       408 |        6380 |           851,104 |
+|    10 |    13 |          0.10 |      6 |         0 |          24 |             1,948 |
+|    50 |    76 |          0.44 |     17 |        13 |         172 |            18,682 |
+|   200 |   298 |          1.76 |     69 |        57 |         650 |            71,502 |
+|   500 |   744 |          4.94 |    177 |       113 |        1568 |           184,049 |
+| 1,000 | 1,510 |         15.28 |    356 |       250 |        3236 |           408,472 |
+| 2,000 | 2,988 |         47.06 |    744 |       405 |        6388 |           865,316 |
 
-- **Network Simplex vs Longest Path (500 nodes / 744 edges)**: Crossings drop from `583` -> **`113` (-80.6%)**; total edge length drops from `1,662,851 px` -> **`184,337 px` (-88.9%)**.
-- **Multi-Algorithm 1,000-Node Latency**: `tree` **9.22 ms**, `layered` **22.36 ms**, `force` **129.86 ms**.
+- **Network Simplex vs Longest Path (500 nodes / 744 edges)**: Crossings drop from `583` -> **`113` (-80.6%)**; total edge length drops from `1,662,851 px` -> **`184,049 px` (-88.9%)**; latency drops from `16.39 ms` -> **`5.01 ms` (3.27× faster)**.
+- **Multi-Algorithm 1,000-Node Latency**: `tree` **8.90 ms**, `layered` **14.96 ms** (sub-60fps frame), `force` **42.49 ms** (zero-alloc spatial hash grid).
+- **Segregated `O(1)` WASM Allocator Stress (2,000 nodes, LongestPath ~70k dummy nodes)**: `32,252 ms` -> **`349 ms` (92× speedup)**.
+- **Zero-Copy TypedArray View API (`layoutView()` / `decodeResponseView()`, 2,000 nodes / 12,364 polyline points)**: Pure decode drops from `0.317 ms` -> **`0.065 ms` (4.86× faster)** with **zero** `{ x, y }` JS point object allocations.

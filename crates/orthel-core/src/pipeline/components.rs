@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use super::placement::groups::root_group;
 use crate::geom::AxisFrame;
 use crate::index::sort::{sort_by, sort_ord};
-use crate::index::SortedMap;
+use crate::index::{Csr, SortedMap};
 use crate::model::{
     Edge, EdgeRoute, Graph, GroupBounds, LayoutMetrics, LayoutOptions, LayoutResult, Node,
     NodePlacement, Point, Port, PortPlacement, PreviousLayout,
@@ -24,27 +24,43 @@ pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
         return Vec::new();
     }
 
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // Count undirected degrees (edges + root-group chain) to allocate a flat 2-Vec CSR.
+    let mut deg = vec![0_usize; n];
     for e in &graph.edges {
         let u = e.source_node as usize;
         let v = e.target_node as usize;
         if u != v {
-            adj[u].push(v);
-            adj[v].push(u);
+            deg[u] += 1;
+            deg[v] += 1;
         }
     }
 
-    // Keep nodes sharing the same root ancestor group in the same connected component.
     let mut group_rep: SortedMap<u32, usize> = SortedMap::new();
+    let mut group_links: Vec<(usize, usize)> = Vec::new();
     for (idx, node) in graph.nodes.iter().enumerate() {
         if let Some(gid) = node.group_id {
             let root = root_group(&graph.groups, gid);
             let first = *group_rep.entry_or_insert_with(root, || idx);
             if first != idx {
-                adj[first].push(idx);
-                adj[idx].push(first);
+                deg[first] += 1;
+                deg[idx] += 1;
+                group_links.push((first, idx));
             }
         }
+    }
+
+    let (mut adj, mut cur) = Csr::allocate(&deg, 0_usize);
+    for e in &graph.edges {
+        let u = e.source_node as usize;
+        let v = e.target_node as usize;
+        if u != v {
+            adj.push_at(&mut cur, u, v);
+            adj.push_at(&mut cur, v, u);
+        }
+    }
+    for (a, b) in group_links {
+        adj.push_at(&mut cur, a, b);
+        adj.push_at(&mut cur, b, a);
     }
 
     let mut visited = vec![false; n];
@@ -65,7 +81,7 @@ pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
             let u = queue[head];
             head += 1;
             comp.push(u);
-            for &v in &adj[u] {
+            for &v in adj.row(u) {
                 if !visited[v] {
                     visited[v] = true;
                     queue.push(v);

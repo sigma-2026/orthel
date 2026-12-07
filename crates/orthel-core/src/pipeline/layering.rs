@@ -13,6 +13,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::index::Csr;
 use crate::model::LayeringStrategy;
 
 use super::ir::{AcyclicGraph, LayeredGraph, PipelineContext, SegmentEdge};
@@ -70,15 +71,21 @@ fn longest_path_ranks(
     real_count: usize,
     tighten_sources: bool,
 ) -> Vec<usize> {
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); real_count];
+    let mut out_deg = vec![0_usize; real_count];
     let mut in_deg = vec![0_usize; real_count];
 
     for e in &acyclic.edges {
-        if e.is_self_loop {
-            continue;
+        if !e.is_self_loop {
+            out_deg[e.source] += 1;
+            in_deg[e.target] += 1;
         }
-        adj[e.source].push(e.target);
-        in_deg[e.target] += 1;
+    }
+
+    let (mut adj, mut cur) = Csr::allocate(&out_deg, 0_usize);
+    for e in &acyclic.edges {
+        if !e.is_self_loop {
+            adj.push_at(&mut cur, e.source, e.target);
+        }
     }
 
     let mut layer_of_node = vec![0_usize; real_count];
@@ -88,7 +95,7 @@ fn longest_path_ranks(
     for (u, node) in ctx.graph.nodes.iter().enumerate() {
         if let Some(hint) = node.layer_hint {
             layer_of_node[u] = hint as usize;
-        } else if ctx.options.stability_weight > 0.0 && in_deg[u] == 0 && adj[u].is_empty() {
+        } else if ctx.options.stability_weight > 0.0 && in_deg[u] == 0 && out_deg[u] == 0 {
             if let Some(prev) = ctx.mental_map.get(node.id) {
                 layer_of_node[u] = prev.layer as usize;
             }
@@ -103,7 +110,7 @@ fn longest_path_ranks(
         let u = queue[head];
         head += 1;
         let next_layer = layer_of_node[u] + 1;
-        for &v in &adj[u] {
+        for &v in adj.row(u) {
             if next_layer > layer_of_node[v] {
                 layer_of_node[v] = next_layer;
             }
@@ -116,8 +123,8 @@ fn longest_path_ranks(
 
     if tighten_sources {
         for (u, node) in ctx.graph.nodes.iter().enumerate() {
-            if node.layer_hint.is_none() && initial_in_deg[u] == 0 && !adj[u].is_empty() {
-                if let Some(min_succ_layer) = adj[u].iter().map(|&v| layer_of_node[v]).min() {
+            if node.layer_hint.is_none() && initial_in_deg[u] == 0 && out_deg[u] > 0 {
+                if let Some(min_succ_layer) = adj.row(u).iter().map(|&v| layer_of_node[v]).min() {
                     if min_succ_layer > layer_of_node[u] + 1 {
                         layer_of_node[u] = min_succ_layer - 1;
                     }
@@ -145,11 +152,11 @@ fn run_network_simplex(
     n: usize,
     initial: Vec<usize>,
 ) -> Vec<usize> {
-    let mut pairs: Vec<(usize, usize)> = acyclic
+    let mut pairs: Vec<(u32, u32)> = acyclic
         .edges
         .iter()
         .filter(|e| !e.is_self_loop)
-        .map(|e| (e.source, e.target))
+        .map(|e| (e.source as u32, e.target as u32))
         .collect();
     if pairs.is_empty() {
         return initial;
@@ -161,6 +168,7 @@ fn run_network_simplex(
     let mut ev: Vec<usize> = Vec::with_capacity(pairs.len());
     let mut ew: Vec<i32> = Vec::with_capacity(pairs.len());
     for (u, v) in pairs {
+        let (u, v) = (u as usize, v as usize);
         if let (Some(&lu), Some(&lv)) = (eu.last(), ev.last()) {
             if lu == u && lv == v {
                 if let Some(w) = ew.last_mut() {
@@ -176,28 +184,33 @@ fn run_network_simplex(
     let edge_count = eu.len();
     let mut in_tree = vec![false; edge_count];
 
-    // Precompute constant per-vertex net outflow `out_weight[u] - in_weight[u]`.
-    // For any tree subtree S: sum_{u in S} net[u] = weight(leaving S) - weight(entering S),
-    // giving exact cut values for ALL tree edges in a single O(V) post-order pass!
-    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // Precompute CSR incidence table & constant per-vertex net outflow `out_weight - in_weight`.
+    let mut inc_deg = vec![0_usize; n];
     let mut net = vec![0_i32; n];
     for eidx in 0..edge_count {
         let src = eu[eidx];
         let tgt = ev[eidx];
         let weight = ew[eidx];
-        incident[src].push(eidx);
-        incident[tgt].push(eidx);
+        inc_deg[src] += 1;
+        inc_deg[tgt] += 1;
         net[src] += weight;
         net[tgt] -= weight;
+    }
+    let (mut incident, mut inc_cur) = Csr::allocate(&inc_deg, 0_usize);
+    for eidx in 0..edge_count {
+        incident.push_at(&mut inc_cur, eu[eidx], eidx);
+        incident.push_at(&mut inc_cur, ev[eidx], eidx);
     }
 
     #[allow(clippy::cast_possible_wrap)]
     let mut rank: Vec<i32> = initial.into_iter().map(|r| r as i32).collect();
 
-    // 1. Build a feasible tight spanning tree (edges with slack == 0).
+    // 1. Build a feasible tight spanning tree using an active frontier list (avoids O(K*E) rescans).
     let mut in_tree_node = vec![false; n];
     let mut tree_count = 0_usize;
-    let mut tree_adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut tree_adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
+    let mut frontier: Vec<usize> = Vec::with_capacity(edge_count.min(256));
+    let mut bfs_q: Vec<usize> = Vec::with_capacity(n);
 
     for start in 0..n {
         if in_tree_node[start] {
@@ -215,16 +228,23 @@ fn run_network_simplex(
             &mut in_tree_node,
             &mut tree_count,
             &mut tree_adj,
+            &mut frontier,
+            &mut bfs_q,
         );
 
         while tree_count < n {
+            // Compact frontier in-place while finding the minimum-slack crossing edge.
             let mut best_edge: Option<(usize, i32, bool)> = None;
-            for eidx in 0..edge_count {
+            let mut write = 0_usize;
+            for read in 0..frontier.len() {
+                let eidx = frontier[read];
                 let u_in = in_tree_node[eu[eidx]];
                 let v_in = in_tree_node[ev[eidx]];
                 if u_in == v_in {
                     continue;
                 }
+                frontier[write] = eidx;
+                write += 1;
                 let slack = rank[ev[eidx]] - rank[eu[eidx]] - 1;
                 if match best_edge {
                     None => true,
@@ -233,6 +253,8 @@ fn run_network_simplex(
                     best_edge = Some((eidx, slack, u_in));
                 }
             }
+            frontier.truncate(write);
+
             let Some((eidx, slack, u_in)) = best_edge else {
                 break;
             };
@@ -248,8 +270,8 @@ fn run_network_simplex(
             let v = ev[eidx];
             let new_node = if u_in { v } else { u };
             in_tree[eidx] = true;
-            tree_adj[u].push((v, eidx));
-            tree_adj[v].push((u, eidx));
+            tree_adj[u].push((v as u32, eidx as u32));
+            tree_adj[v].push((u as u32, eidx as u32));
             in_tree_node[new_node] = true;
             tree_count += 1;
             grow_tight_tree(
@@ -262,11 +284,13 @@ fn run_network_simplex(
                 &mut in_tree_node,
                 &mut tree_count,
                 &mut tree_adj,
+                &mut frontier,
+                &mut bfs_q,
             );
         }
     }
 
-    // 2. Iterative Network Simplex pivots reducing total weighted edge length.
+    // 2. Iterative Network Simplex pivots with reused scratch buffers & cyclical edge search.
     let mut low = vec![0_usize; n];
     let mut lim = vec![0_usize; n];
     let mut parent = vec![usize::MAX; n];
@@ -274,8 +298,13 @@ fn run_network_simplex(
     let mut edge_child = vec![0_usize; edge_count];
     let mut postorder = Vec::with_capacity(n);
     let mut sub_net = vec![0_i32; n];
+    let mut visited = vec![false; n];
+    let mut dfs_stack: Vec<(usize, bool)> = Vec::with_capacity(n * 2);
 
-    let max_pivots = (4 * n).clamp(64, 512);
+    let max_pivots = (2 * n).clamp(64, 384);
+    let mut enter_cursor = 0_usize;
+    let search_cap = (edge_count / 4).max(128);
+
     for _ in 0..max_pivots {
         index_tree(
             n,
@@ -286,6 +315,8 @@ fn run_network_simplex(
             &mut parent_edge,
             &mut edge_child,
             &mut postorder,
+            &mut visited,
+            &mut dfs_stack,
         );
 
         sub_net.copy_from_slice(&net);
@@ -315,21 +346,30 @@ fn run_network_simplex(
         let in_sub = |w: usize| lim[w] >= c_lo && lim[w] <= c_hi;
         let tail_in_sub = in_sub(eu[leave_eidx]);
 
+        // Cyclical entering-edge search (Gansner et al. 1993, Section 2.3).
         let mut best_enter = None;
         let mut min_slack = i32::MAX;
-        for fidx in 0..edge_count {
+        let mut scanned = 0_usize;
+        for step in 0..edge_count {
+            let fidx = (enter_cursor + step) % edge_count;
             if in_tree[fidx] {
                 continue;
             }
+            scanned += 1;
             if in_sub(eu[fidx]) != tail_in_sub && in_sub(ev[fidx]) == tail_in_sub {
                 let slack = rank[ev[fidx]] - rank[eu[fidx]] - 1;
                 if slack < min_slack {
                     min_slack = slack;
                     best_enter = Some(fidx);
                     if slack == 0 {
+                        enter_cursor = (fidx + 1) % edge_count;
                         break;
                     }
                 }
+            }
+            if best_enter.is_some() && scanned >= search_cap {
+                enter_cursor = (fidx + 1) % edge_count;
+                break;
             }
         }
         let Some(enter_eidx) = best_enter else {
@@ -340,10 +380,10 @@ fn run_network_simplex(
         let (nu, nv) = (eu[enter_eidx], ev[enter_eidx]);
         in_tree[leave_eidx] = false;
         in_tree[enter_eidx] = true;
-        tree_adj[lu].retain(|&(_, idx)| idx != leave_eidx);
-        tree_adj[lv].retain(|&(_, idx)| idx != leave_eidx);
-        tree_adj[nu].push((nv, enter_eidx));
-        tree_adj[nv].push((nu, enter_eidx));
+        tree_adj[lu].retain(|&(_, idx)| idx as usize != leave_eidx);
+        tree_adj[lv].retain(|&(_, idx)| idx as usize != leave_eidx);
+        tree_adj[nu].push((nv as u32, enter_eidx as u32));
+        tree_adj[nv].push((nu as u32, enter_eidx as u32));
 
         if min_slack != 0 {
             let delta = if tail_in_sub { -min_slack } else { min_slack };
@@ -364,59 +404,68 @@ fn run_network_simplex(
     out
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn grow_tight_tree(
     seed: usize,
     eu: &[usize],
     ev: &[usize],
     in_tree: &mut [bool],
-    incident: &[Vec<usize>],
+    incident: &Csr<usize>,
     rank: &[i32],
     in_tree_node: &mut [bool],
     tree_count: &mut usize,
-    tree_adj: &mut [Vec<(usize, usize)>],
+    tree_adj: &mut [Vec<(u32, u32)>],
+    frontier: &mut Vec<usize>,
+    queue: &mut Vec<usize>,
 ) {
-    let mut queue: Vec<usize> = vec![seed];
+    queue.clear();
+    queue.push(seed);
     let mut head = 0_usize;
     while head < queue.len() {
         let u = queue[head];
         head += 1;
-        for &eidx in &incident[u] {
+        for &eidx in incident.row(u) {
             let a = eu[eidx];
             let b = ev[eidx];
-            if rank[b] - rank[a] != 1 {
+            let other = if a == u { b } else { a };
+            if in_tree_node[other] {
                 continue;
             }
-            let other = if a == u { b } else { a };
-            if !in_tree_node[other] {
+            if rank[b] - rank[a] == 1 {
                 in_tree_node[other] = true;
                 *tree_count += 1;
                 in_tree[eidx] = true;
-                tree_adj[u].push((other, eidx));
-                tree_adj[other].push((u, eidx));
+                tree_adj[u].push((other as u32, eidx as u32));
+                tree_adj[other].push((u as u32, eidx as u32));
                 queue.push(other);
+            } else {
+                frontier.push(eidx);
             }
         }
     }
 }
 
 /// Iterative post-order DFS assigning `(low, lim)` intervals, `edge_child`, and `postorder`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn index_tree(
     n: usize,
-    tree_adj: &[Vec<(usize, usize)>],
+    tree_adj: &[Vec<(u32, u32)>],
     low: &mut [usize],
     lim: &mut [usize],
     parent: &mut [usize],
     parent_edge: &mut [usize],
     edge_child: &mut [usize],
     postorder: &mut Vec<usize>,
+    visited: &mut [bool],
+    stack: &mut Vec<(usize, bool)>,
 ) {
     parent.fill(usize::MAX);
     parent_edge.fill(usize::MAX);
+    visited.fill(false);
     postorder.clear();
-    let mut visited = vec![false; n];
-    let mut stack: Vec<(usize, bool)> = Vec::with_capacity(n * 2);
+    stack.clear();
     let mut timer = 0_usize;
 
     for root in 0..n {
@@ -437,10 +486,11 @@ fn index_tree(
                 low[u] = timer;
                 stack.push((u, true));
                 for &(nbr, eidx) in &tree_adj[u] {
+                    let nbr = nbr as usize;
                     if !visited[nbr] {
                         visited[nbr] = true;
                         parent[nbr] = u;
-                        parent_edge[nbr] = eidx;
+                        parent_edge[nbr] = eidx as usize;
                         stack.push((nbr, false));
                     }
                 }
@@ -451,12 +501,13 @@ fn index_tree(
 
 /// Balance nodes with equal incoming and outgoing edge weights across their feasible
 /// layer range to reduce peak layer width (Gansner et al. 1993, Section 2.4).
+#[inline(never)]
 fn balance_layers(
     ctx: &PipelineContext<'_>,
     eu: &[usize],
     ev: &[usize],
     ew: &[i32],
-    incident: &[Vec<usize>],
+    incident: &Csr<usize>,
     rank: &mut [usize],
 ) {
     let max_layer = rank.iter().copied().max().unwrap_or(0);
@@ -474,7 +525,7 @@ fn balance_layers(
         let mut lo = 0_usize;
         let mut hi = max_layer;
 
-        for &eidx in &incident[u] {
+        for &eidx in incident.row(u) {
             if ev[eidx] == u {
                 in_w += ew[eidx];
                 lo = lo.max(rank[eu[eidx]] + 1);

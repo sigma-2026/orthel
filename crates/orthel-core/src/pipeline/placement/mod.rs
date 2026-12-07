@@ -8,7 +8,7 @@
 
 mod brandes_kopf;
 pub(crate) mod groups;
-mod nodes;
+pub(crate) mod nodes;
 pub(crate) mod ports;
 
 pub use brandes_kopf::BrandesKopfPlacer;

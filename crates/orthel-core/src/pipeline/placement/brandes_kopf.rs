@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use crate::geom::AxisFrame;
 use crate::index::sort::sort_by;
+use crate::index::Csr;
 use crate::pipeline::ir::{OrderedGraph, PipelineContext, PlacedGraph};
 use crate::pipeline::traits::CoordinateAssigner;
 
@@ -67,9 +68,9 @@ struct BkGraph<'a> {
     layer_of: &'a [usize],
     pos_in_layer: Vec<usize>,
     /// Upper neighbors (from layer `l - 1`) sorted by ascending `pos_in_layer`.
-    upper_nbrs: Vec<Vec<(usize, usize)>>,
+    upper_nbrs: Csr<(u32, u32)>,
     /// Lower neighbors (from layer `l + 1`) sorted by ascending `pos_in_layer`.
-    lower_nbrs: Vec<Vec<(usize, usize)>>,
+    lower_nbrs: Csr<(u32, u32)>,
     /// Segment `is_inner_segment` flag by segment index.
     is_inner: Vec<bool>,
 }
@@ -85,25 +86,37 @@ impl<'a> BkGraph<'a> {
             }
         }
 
-        let mut upper_nbrs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); total_count];
-        let mut lower_nbrs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); total_count];
+        let mut up_deg = vec![0_usize; total_count];
+        let mut lo_deg = vec![0_usize; total_count];
         let mut is_inner = Vec::with_capacity(layered.segment_edges.len());
 
-        for (seg_idx, seg) in layered.segment_edges.iter().enumerate() {
+        for seg in &layered.segment_edges {
             is_inner.push(seg.is_inner_segment);
-            lower_nbrs[seg.source].push((seg.target, seg_idx));
-            upper_nbrs[seg.target].push((seg.source, seg_idx));
+            lo_deg[seg.source] += 1;
+            up_deg[seg.target] += 1;
         }
 
-        for nbrs in &mut upper_nbrs {
-            sort_by(nbrs, |&(a, _), &(b, _)| {
-                pos_in_layer[a].cmp(&pos_in_layer[b])
-            });
+        let (mut upper_nbrs, mut up_cur) = Csr::allocate(&up_deg, (0_u32, 0_u32));
+        let (mut lower_nbrs, mut lo_cur) = Csr::allocate(&lo_deg, (0_u32, 0_u32));
+
+        for (seg_idx, seg) in layered.segment_edges.iter().enumerate() {
+            lower_nbrs.push_at(&mut lo_cur, seg.source, (seg.target as u32, seg_idx as u32));
+            upper_nbrs.push_at(&mut up_cur, seg.target, (seg.source as u32, seg_idx as u32));
         }
-        for nbrs in &mut lower_nbrs {
-            sort_by(nbrs, |&(a, _), &(b, _)| {
-                pos_in_layer[a].cmp(&pos_in_layer[b])
-            });
+
+        for v in 0..total_count {
+            let up = upper_nbrs.row_mut(v);
+            if up.len() > 1 {
+                sort_by(up, |&(a, _), &(b, _)| {
+                    pos_in_layer[a as usize].cmp(&pos_in_layer[b as usize])
+                });
+            }
+            let lo = lower_nbrs.row_mut(v);
+            if lo.len() > 1 {
+                sort_by(lo, |&(a, _), &(b, _)| {
+                    pos_in_layer[a as usize].cmp(&pos_in_layer[b as usize])
+                });
+            }
         }
 
         Self {
@@ -137,20 +150,22 @@ fn mark_type1_conflicts(bk: &BkGraph<'_>) -> Vec<bool> {
         let mut l = 0_usize;
 
         for (l1, &v) in lower.iter().enumerate() {
-            let inner_upper = bk.upper_nbrs[v]
+            let inner_upper = bk
+                .upper_nbrs
+                .row(v)
                 .iter()
-                .find(|&&(_, seg_idx)| bk.is_inner[seg_idx])
-                .map(|&(u, _)| bk.pos_in_layer[u]);
+                .find(|&&(_, seg_idx)| bk.is_inner[seg_idx as usize])
+                .map(|&(u, _)| bk.pos_in_layer[u as usize]);
 
             if l1 + 1 == lower.len() || inner_upper.is_some() {
                 let k1 = inner_upper.unwrap_or(upper.len().saturating_sub(1));
                 while l <= l1 {
                     let vl = lower[l];
-                    for &(u, seg_idx) in &bk.upper_nbrs[vl] {
-                        if !bk.is_inner[seg_idx] {
-                            let ku = bk.pos_in_layer[u];
+                    for &(u, seg_idx) in bk.upper_nbrs.row(vl) {
+                        if !bk.is_inner[seg_idx as usize] {
+                            let ku = bk.pos_in_layer[u as usize];
                             if ku < k0 || ku > k1 {
-                                marked[seg_idx] = true;
+                                marked[seg_idx as usize] = true;
                             }
                         }
                     }
@@ -207,9 +222,9 @@ fn vertical_alignment(
             let slot = if left_to_right { i } else { len - 1 - i };
             let vertex = layer[slot];
             let nbrs = if top_to_bottom {
-                &bk.upper_nbrs[vertex]
+                bk.upper_nbrs.row(vertex)
             } else {
-                &bk.lower_nbrs[vertex]
+                bk.lower_nbrs.row(vertex)
             };
             let deg = nbrs.len();
             if deg == 0 {
@@ -224,7 +239,9 @@ fn vertical_alignment(
                 if align[vertex] != vertex {
                     break;
                 }
-                let (nbr, seg_idx) = nbrs[med];
+                let (nbr_u32, seg_u32) = nbrs[med];
+                let nbr = nbr_u32 as usize;
+                let seg_idx = seg_u32 as usize;
                 if conflicts[seg_idx] {
                     continue;
                 }

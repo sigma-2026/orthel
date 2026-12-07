@@ -330,7 +330,7 @@ pub(super) fn assemble_placed_graph(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn shift_placed_origin(
+pub(crate) fn shift_placed_origin(
     nodes: &mut [NodePlacement],
     ports: &mut [crate::model::PortPlacement],
     dummies: &mut [Point],
