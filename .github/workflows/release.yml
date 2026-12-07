@@ -1,0 +1,79 @@
+name: Release (crates.io & npm)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate packaging without publishing to registries"
+        type: boolean
+        default: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish-crates:
+    name: Publish Rust Crates to crates.io
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Verify Rust tests & no_std
+        run: |
+          cargo test --workspace
+          cargo check -p orthel-core --no-default-features
+          cargo check -p orthel-abi --no-default-features
+      - name: Dry-run package crates
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          cargo package -p orthel-core
+          cargo package --list -p orthel-abi
+      - name: Publish orthel-core & orthel-abi
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          cargo publish -p orthel-core
+          sleep 20
+          cargo publish -p orthel-abi
+
+  publish-npm:
+    name: Publish TypeScript & WASM Packages to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+          cache: pnpm
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - run: pnpm install --frozen-lockfile
+      - name: Build WASM (MVP + SIMD), TypeScript (.js + .d.ts), and verify all gates
+        run: |
+          bash scripts/build-wasm.sh
+          bash scripts/build-wasm.sh --simd
+          pnpm run build:ts
+          pnpm run typecheck
+          pnpm run test:ts
+          pnpm run check:clean-room
+      - name: Dry-run npm publish
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: pnpm -r --filter "./packages/*" publish --dry-run --no-git-checks
+      - name: Publish packages to npm
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: pnpm -r --filter "./packages/*" publish --access public --no-git-checks

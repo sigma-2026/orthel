@@ -1,0 +1,40 @@
+{
+  "name": "@orthel/elk-compat",
+  "version": "0.1.0-alpha.0",
+  "description": "Thin, opt-in TypeScript adapter mapping Top-15 ELK JSON options to orthel for effortless elkjs migration.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orthel/orthel.git",
+    "directory": "packages/elk-compat"
+  },
+  "homepage": "https://github.com/orthel/orthel#readme",
+  "bugs": {
+    "url": "https://github.com/orthel/orthel/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "graph-layout",
+    "orthogonal",
+    "elk-compat",
+    "wasm",
+    "orthel"
+  ],
+  "dependencies": {
+    "orthel": "workspace:*"
+  }
+}

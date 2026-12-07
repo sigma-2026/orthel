@@ -1,0 +1,23 @@
+[package]
+name = "orthel-wasm"
+description = "Sub-100KB WebAssembly runtime wrapper for orthel using raw linear-memory TypedArray ABI (zero serde_json, zero wasm-bindgen bloat)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+orthel-core = { version = "0.1.0-alpha.0", path = "../orthel-core", default-features = false }
+orthel-abi = { version = "0.1.0-alpha.0", path = "../orthel-abi", default-features = false }
+
+[lints]
+workspace = true

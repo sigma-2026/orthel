@@ -1,0 +1,50 @@
+# cargo-deny configuration — Clean-Room & Permissive License Gate
+# Enforces CLEAN_ROOM.md: zero EPL-2.0, GPL, LGPL, AGPL, or copyleft dependencies.
+
+[graph]
+targets = [
+    "wasm32-unknown-unknown",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+# Explicitly rejected by omission from `allow`:
+# EPL-2.0, GPL-2.0, GPL-3.0, LGPL-*, AGPL-*, MPL-2.0, CDDL-*
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = [
+    # Hard-ban known ELK ports or heavy JSON/regex crates in core/wasm
+    { name = "elk-layout" },
+    { name = "elkrs" },
+    { name = "merman_elk_layered" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,24 @@
+[package]
+name = "orthel-abi"
+description = "Zero-JSON flat TypedArray binary wire protocol (OTHL v1) for orthel WASM and FFI boundaries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/orthel-abi"
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["std"]
+std = ["orthel-core/std"]
+
+[dependencies]
+orthel-core = { version = "0.1.0-alpha.0", path = "../orthel-core", default-features = false }
+
+[lints]
+workspace = true

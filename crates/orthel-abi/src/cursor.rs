@@ -1,0 +1,95 @@
+//! Bounds-checked, overflow-safe little-endian binary reader and writer cursors.
+
+use alloc::vec::Vec;
+
+use crate::error::AbiError;
+
+/// Little-endian binary writer backed by a pre-sized `Vec<u8>`.
+pub(crate) struct ByteWriter {
+    buf: Vec<u8>,
+}
+
+impl ByteWriter {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(capacity),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    #[inline]
+    pub(crate) fn write_u32(&mut self, value: u32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    #[inline]
+    pub(crate) fn write_f32(&mut self, value: f32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+/// Bounds-checked little-endian binary reader over an immutable byte slice.
+pub(crate) struct ByteReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    /// Remaining unread bytes in the buffer.
+    #[inline]
+    pub(crate) const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
+    }
+
+    /// Verify that at least `count * record_bytes` remain before allocating `Vec::with_capacity`.
+    /// Prevents OOM panics when decoding malformed or adversarial counts.
+    pub(crate) fn ensure_records(&self, count: usize, record_bytes: usize) -> Result<(), AbiError> {
+        let required = count
+            .checked_mul(record_bytes)
+            .ok_or(AbiError::UnexpectedEof)?;
+        if required > self.remaining() {
+            return Err(AbiError::UnexpectedEof);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], AbiError> {
+        let end = self.offset.checked_add(N).ok_or(AbiError::UnexpectedEof)?;
+        if end > self.bytes.len() {
+            return Err(AbiError::UnexpectedEof);
+        }
+        let mut out = [0_u8; N];
+        out.copy_from_slice(&self.bytes[self.offset..end]);
+        self.offset = end;
+        Ok(out)
+    }
+
+    #[inline]
+    pub(crate) fn read_u32(&mut self) -> Result<u32, AbiError> {
+        Ok(u32::from_le_bytes(self.read_bytes::<4>()?))
+    }
+
+    #[inline]
+    pub(crate) fn read_f32(&mut self) -> Result<f32, AbiError> {
+        Ok(f32::from_le_bytes(self.read_bytes::<4>()?))
+    }
+
+    /// Read a `u32` enum discriminant, rejecting out-of-range values (> 255).
+    #[inline]
+    pub(crate) fn read_discriminant(&mut self) -> Result<u8, AbiError> {
+        let raw = self.read_u32()?;
+        u8::try_from(raw).map_err(|_| AbiError::InvalidDiscriminant)
+    }
+}

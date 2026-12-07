@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" role="img" aria-label="orthel — Clean-Room Sub-100KB Orthogonal Layered Layout Engine">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111a33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1e293b" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="320" rx="16" fill="url(#bg)"/>
+  <rect width="960" height="320" rx="16" fill="url(#grid)" opacity="0.55"/>
+
+  <!-- Left Title & Badges -->
+  <text x="48" y="88" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="44" font-weight="800" fill="#f8fafc" letter-spacing="-1">orthel</text>
+  <rect x="190" y="58" width="136" height="26" rx="13" fill="#0f2942" stroke="#38bdf8" stroke-width="1"/>
+  <text x="258" y="75" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12" font-weight="600" fill="#38bdf8">SUB-100KB WASM</text>
+
+  <text x="48" y="128" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="17" fill="#cbd5e1">Clean-room, MIT / Apache-2.0 orthogonal layered</text>
+  <text x="48" y="152" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="17" fill="#cbd5e1">layout engine in Rust &amp; WebAssembly.</text>
+
+  <!-- Feature Pills -->
+  <g font-family="ui-monospace, SFMono-Regular, monospace" font-size="12" font-weight="600">
+    <rect x="48" y="182" width="144" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <text x="120" y="200" text-anchor="middle" fill="#e2e8f0">100% Clean-Room</text>
+
+    <rect x="202" y="182" width="136" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <text x="270" y="200" text-anchor="middle" fill="#38bdf8">Fixed Ports + 90°</text>
+
+    <rect x="48" y="220" width="174" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <text x="135" y="238" text-anchor="middle" fill="#a5b4fc">Mental-Map Stability</text>
+
+    <rect x="232" y="220" width="146" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <text x="305" y="238" text-anchor="middle" fill="#34d399">MIT / Apache-2.0</text>
+  </g>
+
+  <!-- Right Orthogonal Layered Graph Illustration -->
+  <g transform="translate(460, 42)">
+    <!-- Group container -->
+    <rect x="150" y="24" width="166" height="190" rx="10" fill="#1e293b" fill-opacity="0.35" stroke="#475569" stroke-dasharray="5 4"/>
+    <text x="162" y="42" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">AGENT_PIPELINE</text>
+
+    <!-- Orthogonal Edges -->
+    <path d="M 112 118 H 136 V 82 H 168" fill="none" stroke="url(#accent)" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M 112 132 H 136 V 170 H 168" fill="none" stroke="url(#accent)" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M 298 82 H 332 V 118 H 360" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M 298 170 H 332 V 132 H 360" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linejoin="round"/>
+
+    <!-- Node 0: Trigger -->
+    <rect x="8" y="96" width="104" height="54" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="60" y="120" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Trigger</text>
+    <text x="60" y="137" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">layer 0</text>
+    <circle cx="112" cy="118" r="3.5" fill="#38bdf8"/>
+    <circle cx="112" cy="132" r="3.5" fill="#38bdf8"/>
+
+    <!-- Node 1: Planner -->
+    <rect x="168" y="56" width="130" height="52" rx="8" fill="#0f172a" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="233" y="80" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Planner LLM</text>
+    <text x="233" y="96" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">fixed ports</text>
+    <circle cx="168" cy="82" r="3.5" fill="#818cf8"/>
+    <circle cx="298" cy="82" r="3.5" fill="#34d399"/>
+
+    <!-- Node 2: Tool Call -->
+    <rect x="168" y="144" width="130" height="52" rx="8" fill="#0f172a" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="233" y="168" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Tool Runner</text>
+    <text x="233" y="184" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">zero overlap</text>
+    <circle cx="168" cy="170" r="3.5" fill="#818cf8"/>
+    <circle cx="298" cy="170" r="3.5" fill="#34d399"/>
+
+    <!-- Node 3: Output -->
+    <rect x="360" y="96" width="100" height="54" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
+    <text x="410" y="120" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Response</text>
+    <text x="410" y="137" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">layer 2</text>
+    <circle cx="360" cy="118" r="3.5" fill="#34d399"/>
+    <circle cx="360" cy="132" r="3.5" fill="#34d399"/>
+  </g>
+</svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 230" width="840" height="230" role="img" aria-label="Uncompressed Web Bundle Size Comparison: orthel vs elkjs vs openedges/elk-layout WASM">
+  <rect width="840" height="230" rx="12" fill="#0f172a"/>
+  <text x="28" y="38" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">Uncompressed Web Payload Comparison (Lower is Better)</text>
+  <text x="28" y="58" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Browser cold-start footprint for orthogonal port-aware layered layout engines</text>
+
+  <!-- Row 1: orthel -->
+  <text x="28" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">orthel (WASM)</text>
+  <rect x="240" y="86" width="12" height="22" rx="4" fill="#34d399"/>
+  <text x="262" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">&lt; 100 KB (50x smaller than elk-rs WASM)</text>
+
+  <!-- Row 2: elkjs -->
+  <text x="28" y="146" font-family="ui-monospace, monospace" font-size="13" fill="#cbd5e1">elkjs (GWT JS)</text>
+  <rect x="240" y="130" width="142" height="22" rx="4" fill="#f59e0b"/>
+  <text x="392" y="146" font-family="ui-monospace, monospace" font-size="13" fill="#fcd34d">~1.4 MB (EPL-2.0)</text>
+
+  <!-- Row 3: @openedges/elk-layout -->
+  <text x="28" y="190" font-family="ui-monospace, monospace" font-size="13" fill="#cbd5e1">@openedges/elk-layout</text>
+  <rect x="240" y="174" width="540" height="22" rx="4" fill="#ef4444"/>
+  <text x="252" y="190" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#ffffff">5.4 MB WASM (EPL-2.0 / GPL-3.0+)</text>
+</svg>

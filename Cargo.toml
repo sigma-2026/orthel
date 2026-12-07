@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/orthel-core",
+    "crates/orthel-abi",
+    "crates/orthel-wasm",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+authors = ["orthel contributors"]
+repository = "https://github.com/orthel/orthel"
+homepage = "https://github.com/orthel/orthel"
+documentation = "https://docs.rs/orthel-core"
+keywords = ["graph", "layout", "orthogonal", "wasm", "sugiyama"]
+categories = ["algorithms", "graphics", "wasm", "visualization"]
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+too_many_lines = "allow"
+
+# Release profile tuned aggressively for sub-100KB WASM bundle size
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = false
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

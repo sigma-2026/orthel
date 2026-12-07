@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>orthel — Sub-100KB Orthogonal Layered Layout Playground</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --border: #1f2937;
+      --accent: #38bdf8;
+      --warn: #f59e0b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text);
+      display: grid; grid-template-rows: auto 1fr; height: 100vh;
+    }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+      padding: 12px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 16px; letter-spacing: 0.02em; color: var(--accent); }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-left: auto; }
+    select, button, input[type="range"] {
+      background: #1e293b; color: var(--text); border: 1px solid #334155;
+      border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+    }
+    button.primary { background: #0284c7; border-color: #38bdf8; font-weight: 600; }
+    button:hover { filter: brightness(1.12); }
+    label { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+    main { position: relative; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    svg { background: radial-gradient(circle at 20% 20%, #0f172a, #0b1120); border-radius: 10px; border: 1px solid var(--border); }
+    .hud {
+      position: fixed; bottom: 14px; right: 16px;
+      background: rgba(17, 24, 39, 0.94); border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px 14px; font-family: ui-monospace, monospace;
+      font-size: 12px; line-height: 1.6; color: var(--muted);
+    }
+    .hud strong { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>orthel Playground</h1>
+    <span style="font-size:12px;color:var(--muted)">Clean-Room Sub-100KB Rust/WASM Orthogonal Engine</span>
+    <div class="controls">
+      <label>Preset
+        <select id="preset">
+          <option value="agent">AI Agent Workflow (Groups + Long-Edge + Retry)</option>
+          <option value="services">Multi-Component Microservices</option>
+          <option value="ports">Fixed-Port Hardware Dataflow</option>
+        </select>
+      </label>
+      <label>Direction
+        <select id="direction">
+          <option value="right">Right (LR)</option>
+          <option value="down">Down (TB)</option>
+          <option value="left">Left (RL)</option>
+          <option value="up">Up (BT)</option>
+        </select>
+      </label>
+      <label>Placer
+        <select id="strategy">
+          <option value="balanced">Balanced (Brandes–Köpf)</option>
+          <option value="compact">Compact (Centered)</option>
+        </select>
+      </label>
+      <label>Mental-Map <span id="stabVal">0.80</span>
+        <input id="stability" type="range" min="0" max="1" step="0.05" value="0.80" />
+      </label>
+      <button id="streamBtn" class="primary">+ Stream Node</button>
+      <button id="resetBtn">Reset</button>
+    </div>
+  </header>
+  <main>
+    <svg id="canvas" width="900" height="520"></svg>
+    <div class="hud" id="hud">Loading orthel.wasm...</div>
+  </main>
+
+  <script type="module">
+    import { initOrthel, pointsToSvgPath, toPreviousLayout } from "../packages/orthel/dist/index.js";
+
+    const PRESETS = {
+      agent: () => ({
+        labels: ["Prompt", "Planner", "Retriever", "Tool A", "Tool B", "Evaluator", "Output"],
+        nodes: [
+          { id: 1, width: 118, height: 46 },
+          { id: 2, width: 124, height: 46, groupId: 1 },
+          { id: 3, width: 124, height: 46, groupId: 1 },
+          { id: 4, width: 118, height: 46, groupId: 2 },
+          { id: 5, width: 118, height: 46, groupId: 2 },
+          { id: 6, width: 128, height: 46 },
+          { id: 7, width: 118, height: 46 },
+        ],
+        ports: [],
+        edges: [
+          { id: 0, sourceNode: 0, targetNode: 1 },
+          { id: 1, sourceNode: 0, targetNode: 2 },
+          { id: 2, sourceNode: 1, targetNode: 3 },
+          { id: 3, sourceNode: 2, targetNode: 4 },
+          { id: 4, sourceNode: 3, targetNode: 5 },
+          { id: 5, sourceNode: 4, targetNode: 5 },
+          { id: 6, sourceNode: 5, targetNode: 6 },
+          { id: 7, sourceNode: 0, targetNode: 6 }, // Long bypass edge via dummy corridor
+          { id: 8, sourceNode: 5, targetNode: 1 }, // Retry cycle
+        ],
+      }),
+      services: () => ({
+        labels: ["Gateway", "Auth", "Billing", "Postgres", "Cron", "Worker"],
+        nodes: [
+          { id: 10, width: 120, height: 44 },
+          { id: 11, width: 110, height: 44 },
+          { id: 12, width: 110, height: 44 },
+          { id: 13, width: 120, height: 44 },
+          { id: 20, width: 110, height: 44 },
+          { id: 21, width: 110, height: 44 },
+        ],
+        ports: [],
+        edges: [
+          { id: 0, sourceNode: 0, targetNode: 1 },
+          { id: 1, sourceNode: 0, targetNode: 2 },
+          { id: 2, sourceNode: 1, targetNode: 3 },
+          { id: 3, sourceNode: 2, targetNode: 3 },
+          { id: 4, sourceNode: 4, targetNode: 5 },
+          { id: 5, sourceNode: 5, targetNode: 5 },
+          { id: 6, sourceNode: 5, targetNode: 5 }, // Nested second self-loop
+        ],
+      }),
+      ports: () => ({
+        labels: ["Mux", "Filter A", "Filter B", "Sink"],
+        nodes: [
+          { id: 1, width: 120, height: 64 },
+          { id: 2, width: 120, height: 50 },
+          { id: 3, width: 120, height: 50 },
+          { id: 4, width: 120, height: 64 },
+        ],
+        ports: [
+          { id: 0, nodeIndex: 0, side: "east", order: 0 },
+          { id: 1, nodeIndex: 0, side: "east", order: 1 },
+          { id: 2, nodeIndex: 1, side: "west", order: 0 },
+          { id: 3, nodeIndex: 2, side: "west", order: 0 },
+          { id: 4, nodeIndex: 1, side: "east", order: 0 },
+          { id: 5, nodeIndex: 2, side: "east", order: 0 },
+          { id: 6, nodeIndex: 3, side: "west", order: 0 },
+          { id: 7, nodeIndex: 3, side: "west", order: 1 },
+        ],
+        edges: [
+          { id: 0, sourceNode: 0, sourcePort: 0, targetNode: 1, targetPort: 2 },
+          { id: 1, sourceNode: 0, sourcePort: 1, targetNode: 2, targetPort: 3 },
+          { id: 2, sourceNode: 1, sourcePort: 4, targetNode: 3, targetPort: 6 },
+          { id: 3, sourceNode: 2, sourcePort: 5, targetNode: 3, targetPort: 7 },
+        ],
+      }),
+    };
+
+    const t0 = performance.now();
+    const resp = await fetch("../packages/orthel/wasm/orthel.wasm");
+    const wasmBytes = await resp.arrayBuffer();
+    const engine = await initOrthel(wasmBytes);
+    const coldMs = performance.now() - t0;
+
+    let state = PRESETS.agent();
+    let prevLayout = undefined;
+    let nextId = 100;
+
+    function runLayout() {
+      const direction = document.getElementById("direction").value;
+      const placementStrategy = document.getElementById("strategy").value;
+      const stabilityWeight = Number(document.getElementById("stability").value);
+      document.getElementById("stabVal").textContent = stabilityWeight.toFixed(2);
+
+      const tStart = performance.now();
+      const res = engine.layout(
+        { ...state, previousLayout: prevLayout },
+        { direction, stabilityWeight, placementStrategy, padding: 32, groupPadding: 18 },
+      );
+      const layoutMs = performance.now() - tStart;
+      prevLayout = toPreviousLayout(res);
+      render(res, layoutMs);
+    }
+
+    function render(res, layoutMs) {
+      const svg = document.getElementById("canvas");
+      const w = Math.max(res.width, 640), h = Math.max(res.height, 360);
+      svg.setAttribute("width", w);
+      svg.setAttribute("height", h);
+      svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+
+      const parts = [
+        `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9z" fill="#64748b"/></marker></defs>`
+      ];
+      for (const g of res.groups) {
+        parts.push(`<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="10" fill="#1e293b" fill-opacity="0.45" stroke="#38bdf8" stroke-dasharray="5 4"/>`);
+      }
+      for (const e of res.edges) {
+        const d = pointsToSvgPath(e.points, 8);
+        const color = e.wasReversed ? "#f59e0b" : "#94a3b8";
+        parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="2" marker-end="url(#arr)"/>`);
+      }
+      res.nodes.forEach((n, i) => {
+        const label = state.labels[i] ?? `Step ${n.id}`;
+        parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>`);
+        parts.push(`<text x="${n.x + n.width / 2}" y="${n.y + n.height / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="12">${label}</text>`);
+      });
+      for (const p of res.ports) {
+        parts.push(`<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="#38bdf8" stroke="#0b1120" stroke-width="1.2"/>`);
+      }
+      svg.innerHTML = parts.join("");
+
+      document.getElementById("hud").innerHTML =
+        `WASM: <strong>${(wasmBytes.byteLength / 1024).toFixed(2)} KB</strong> | Cold Init: <strong>${coldMs.toFixed(2)} ms</strong><br>` +
+        `Layout: <strong>${layoutMs.toFixed(2)} ms</strong> | Layers: <strong>${res.metrics.layerCount}</strong> | Crossings: <strong>${res.metrics.crossings}</strong><br>` +
+        `Mental-Map Mean Displacement: <strong>${res.metrics.meanDisplacement.toFixed(2)} px</strong>`;
+    }
+
+    document.getElementById("preset").addEventListener("change", (e) => {
+      state = PRESETS[e.target.value]();
+      prevLayout = undefined;
+      runLayout();
+    });
+    document.getElementById("direction").addEventListener("change", runLayout);
+    document.getElementById("strategy").addEventListener("change", runLayout);
+    document.getElementById("stability").addEventListener("input", runLayout);
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      state = PRESETS[document.getElementById("preset").value]();
+      prevLayout = undefined;
+      runLayout();
+    });
+    document.getElementById("streamBtn").addEventListener("click", () => {
+      const idx = state.nodes.length;
+      const parent = Math.floor(Math.random() * idx);
+      const id = nextId++;
+      state.nodes.push({ id, width: 124, height: 46 });
+      state.labels.push(`Tool #${id - 99}`);
+      state.edges.push({ id: state.edges.length, sourceNode: parent, targetNode: idx });
+      runLayout();
+    });
+
+    runLayout();
+  </script>
+</body>
+</html>

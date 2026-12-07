@@ -1,0 +1,32 @@
+{
+  "name": "orthel-monorepo",
+  "private": true,
+  "version": "0.1.0-alpha.0",
+  "description": "Clean-room, MIT/Apache-2.0, sub-100KB orthogonal layered layout engine in Rust/WASM",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=8.0.0"
+  },
+  "scripts": {
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "build:wasm:simd": "bash scripts/build-wasm.sh --simd",
+    "build:ts": "node scripts/build-ts.mjs --require-tsc",
+    "typecheck": "node scripts/build-ts.mjs --check",
+    "build": "pnpm run build:wasm && pnpm run build:ts",
+    "check:size": "node benchmarks/scripts/check-wasm-size.mjs",
+    "check:clean-room": "node scripts/check-clean-room.mjs",
+    "bench": "node benchmarks/scripts/run-benchmarks.mjs",
+    "bench:browser": "node benchmarks/scripts/bench-browser-tti.mjs",
+    "examples:svg": "cargo run -p orthel-core --example render_svg",
+    "test:ts": "node --test packages/orthel/test/*.test.mjs packages/elk-compat/test/*.test.mjs packages/react-flow/test/*.test.mjs",
+    "test:rust": "cargo test --workspace",
+    "test": "pnpm run test:ts",
+    "lint:rust": "cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
+    "check:licenses": "cargo deny check licenses"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

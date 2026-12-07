@@ -1,0 +1,55 @@
+{
+  "name": "orthel",
+  "version": "0.1.0-alpha.0",
+  "description": "Clean-room, MIT/Apache-2.0, sub-100KB orthogonal layered layout engine in Rust/WASM for modern web canvases.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orthel/orthel.git",
+    "directory": "packages/orthel"
+  },
+  "homepage": "https://github.com/orthel/orthel#readme",
+  "bugs": {
+    "url": "https://github.com/orthel/orthel/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./codec": {
+      "types": "./dist/codec.d.ts",
+      "import": "./dist/codec.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "import": "./dist/worker.js"
+    },
+    "./svg": {
+      "types": "./dist/svg.d.ts",
+      "import": "./dist/svg.js"
+    },
+    "./wasm": "./wasm/orthel.wasm",
+    "./wasm-simd": "./wasm/orthel-simd.wasm"
+  },
+  "files": [
+    "dist",
+    "wasm/orthel.wasm",
+    "wasm/orthel-simd.wasm",
+    "README.md"
+  ],
+  "keywords": [
+    "graph-layout",
+    "orthogonal",
+    "sugiyama",
+    "wasm",
+    "react-flow",
+    "ai-workflow",
+    "diagram"
+  ]
+}

@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  clean-room-license-gate:
+    name: Clean-Room & Permissive License Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Clean-Room Hygiene Scan
+        run: node scripts/check-clean-room.mjs
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+
+  rust-core-and-abi:
+    name: Rust Format, Clippy, Tests & no_std
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Verify no_std builds for orthel-core and orthel-abi
+        run: |
+          cargo check -p orthel-core --no-default-features
+          cargo check -p orthel-abi --no-default-features
+
+  wasm-size-budget:
+    name: Sub-100KB WASM Build & Size Budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - name: Build WASM and enforce <100KB raw / <40KB gzip budget
+        run: |
+          bash scripts/build-wasm.sh
+          bash scripts/build-wasm.sh --simd
+
+  ts-typecheck-build-and-tests:
+    name: TypeScript Typecheck, Declarations & E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build WASM for TS E2E tests
+        run: bash scripts/build-wasm.sh
+      - name: Compile ESM + .d.ts declarations & strict typecheck
+        run: |
+          pnpm run build:ts
+          pnpm run typecheck
+      - name: Run TypeScript & WASM E2E tests
+        run: pnpm run test:ts

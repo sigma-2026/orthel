@@ -1,0 +1,25 @@
+[package]
+name = "orthel-core"
+description = "Clean-room, zero-dependency, no_std-compatible orthogonal layered graph layout engine with fixed ports and mental-map stability."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+# Intentionally ZERO third-party dependencies for pure MIT/Apache-2.0
+# provenance and sub-100KB WASM binary size.
+
+[lints]
+workspace = true

@@ -1,0 +1,621 @@
+//! Stage 4 (Default): Clean-room Brandes–Köpf (2001) balanced coordinate assignment.
+//!
+//! Based on Brandes, U., & Köpf, B. (2001), "Fast and Simple Horizontal Coordinate
+//! Assignment" (Graph Drawing 2001, LNCS 2265, pp. 31–44), extended for variable
+//! vertex dimensions, dummy-node corridors, stack-safe iterative compaction, and
+//! Mental-Map anchor damping (Misue et al. 1995).
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::geom::AxisFrame;
+use crate::index::sort::sort_by;
+use crate::pipeline::ir::{OrderedGraph, PipelineContext, PlacedGraph};
+use crate::pipeline::traits::CoordinateAssigner;
+
+use super::nodes::{
+    assemble_placed_graph, center_distance, compute_primary_layout, vertex_secondary_dim,
+};
+
+/// Default Stage 4 strategy: Brandes–Köpf 4-alignment median balanced placement
+/// with variable-size compaction, dummy-edge straightening, and Mental-Map damping.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BrandesKopfPlacer;
+
+impl CoordinateAssigner for BrandesKopfPlacer {
+    fn assign_coordinates(&self, ctx: &PipelineContext<'_>, ordered: OrderedGraph) -> PlacedGraph {
+        let frame = AxisFrame::new(ctx.options.direction);
+        let real_count = ordered.layered.real_node_count;
+        let total_count = ordered.layered.total_node_count;
+        let layers = &ordered.layered.layers;
+        let primary = compute_primary_layout(ctx, layers, real_count, frame);
+
+        if total_count == 0 {
+            return assemble_placed_graph(
+                ctx,
+                ordered,
+                &primary,
+                &[],
+                ctx.options.padding * 2.0,
+                frame,
+            );
+        }
+
+        let bk = BkGraph::from_ordered(&ordered);
+        let conflicts = mark_type1_conflicts(&bk);
+
+        let layouts = [
+            compute_biased_layout(ctx, &bk, &conflicts, true, true, frame),
+            compute_biased_layout(ctx, &bk, &conflicts, true, false, frame),
+            compute_biased_layout(ctx, &bk, &conflicts, false, true, frame),
+            compute_biased_layout(ctx, &bk, &conflicts, false, false, frame),
+        ];
+
+        let mut centers = combine_median_balanced(ctx, &bk, &layouts, frame);
+        apply_mental_map_damping(ctx, layers, real_count, &mut centers, frame);
+        let total_secondary =
+            enforce_separation_and_normalize(ctx, layers, real_count, &mut centers, frame);
+
+        assemble_placed_graph(ctx, ordered, &primary, &centers, total_secondary, frame)
+    }
+}
+
+struct BkGraph<'a> {
+    real_count: usize,
+    total_count: usize,
+    layers: &'a [Vec<usize>],
+    layer_of: &'a [usize],
+    pos_in_layer: Vec<usize>,
+    /// Upper neighbors (from layer `l - 1`) sorted by ascending `pos_in_layer`.
+    upper_nbrs: Vec<Vec<(usize, usize)>>,
+    /// Lower neighbors (from layer `l + 1`) sorted by ascending `pos_in_layer`.
+    lower_nbrs: Vec<Vec<(usize, usize)>>,
+    /// Segment `is_inner_segment` flag by segment index.
+    is_inner: Vec<bool>,
+}
+
+impl<'a> BkGraph<'a> {
+    fn from_ordered(ordered: &'a OrderedGraph) -> Self {
+        let layered = &ordered.layered;
+        let total_count = layered.total_node_count;
+        let mut pos_in_layer = vec![0_usize; total_count];
+        for layer in &layered.layers {
+            for (pos, &v) in layer.iter().enumerate() {
+                pos_in_layer[v] = pos;
+            }
+        }
+
+        let mut upper_nbrs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); total_count];
+        let mut lower_nbrs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); total_count];
+        let mut is_inner = Vec::with_capacity(layered.segment_edges.len());
+
+        for (seg_idx, seg) in layered.segment_edges.iter().enumerate() {
+            is_inner.push(seg.is_inner_segment);
+            lower_nbrs[seg.source].push((seg.target, seg_idx));
+            upper_nbrs[seg.target].push((seg.source, seg_idx));
+        }
+
+        for nbrs in &mut upper_nbrs {
+            sort_by(nbrs, |&(a, _), &(b, _)| {
+                pos_in_layer[a].cmp(&pos_in_layer[b])
+            });
+        }
+        for nbrs in &mut lower_nbrs {
+            sort_by(nbrs, |&(a, _), &(b, _)| {
+                pos_in_layer[a].cmp(&pos_in_layer[b])
+            });
+        }
+
+        Self {
+            real_count: layered.real_node_count,
+            total_count,
+            layers: &layered.layers,
+            layer_of: &layered.layer_of_node,
+            pos_in_layer,
+            upper_nbrs,
+            lower_nbrs,
+            is_inner,
+        }
+    }
+}
+
+/// Brandes–Köpf Algorithm 1: mark non-inner segments crossing inner segments (`Type-1 conflicts`).
+fn mark_type1_conflicts(bk: &BkGraph<'_>) -> Vec<bool> {
+    let mut marked = vec![false; bk.is_inner.len()];
+    if bk.layers.len() < 4 {
+        return marked;
+    }
+
+    for i in 1..(bk.layers.len() - 2) {
+        let upper = &bk.layers[i];
+        let lower = &bk.layers[i + 1];
+        if upper.is_empty() || lower.is_empty() {
+            continue;
+        }
+
+        let mut k0 = 0_usize;
+        let mut l = 0_usize;
+
+        for (l1, &v) in lower.iter().enumerate() {
+            let inner_upper = bk.upper_nbrs[v]
+                .iter()
+                .find(|&&(_, seg_idx)| bk.is_inner[seg_idx])
+                .map(|&(u, _)| bk.pos_in_layer[u]);
+
+            if l1 + 1 == lower.len() || inner_upper.is_some() {
+                let k1 = inner_upper.unwrap_or(upper.len().saturating_sub(1));
+                while l <= l1 {
+                    let vl = lower[l];
+                    for &(u, seg_idx) in &bk.upper_nbrs[vl] {
+                        if !bk.is_inner[seg_idx] {
+                            let ku = bk.pos_in_layer[u];
+                            if ku < k0 || ku > k1 {
+                                marked[seg_idx] = true;
+                            }
+                        }
+                    }
+                    l += 1;
+                }
+                k0 = k1;
+            }
+        }
+    }
+
+    marked
+}
+
+/// Execute one of the 4 Brandes–Köpf directional alignment + compaction passes.
+fn compute_biased_layout(
+    ctx: &PipelineContext<'_>,
+    bk: &BkGraph<'_>,
+    conflicts: &[bool],
+    top_to_bottom: bool,
+    left_to_right: bool,
+    frame: AxisFrame,
+) -> Vec<f32> {
+    let (root, align) = vertical_alignment(bk, conflicts, top_to_bottom, left_to_right);
+    horizontal_compaction(ctx, bk, &root, &align, left_to_right, frame)
+}
+
+/// Brandes–Köpf Algorithm 2: align vertices to median upper/lower neighbors without crossings.
+fn vertical_alignment(
+    bk: &BkGraph<'_>,
+    conflicts: &[bool],
+    top_to_bottom: bool,
+    left_to_right: bool,
+) -> (Vec<usize>, Vec<usize>) {
+    let total = bk.total_count;
+    let mut root: Vec<usize> = (0..total).collect();
+    let mut align: Vec<usize> = (0..total).collect();
+
+    let layer_count = bk.layers.len();
+    if layer_count <= 1 {
+        return (root, align);
+    }
+
+    let layer_iter: Vec<usize> = if top_to_bottom {
+        (1..layer_count).collect()
+    } else {
+        (0..(layer_count - 1)).rev().collect()
+    };
+
+    for layer_idx in layer_iter {
+        let layer = &bk.layers[layer_idx];
+        let mut last_aligned_pos: Option<usize> = None;
+
+        let idx_iter: Vec<usize> = if left_to_right {
+            (0..layer.len()).collect()
+        } else {
+            (0..layer.len()).rev().collect()
+        };
+
+        for slot in idx_iter {
+            let vertex = layer[slot];
+            let nbrs = if top_to_bottom {
+                &bk.upper_nbrs[vertex]
+            } else {
+                &bk.lower_nbrs[vertex]
+            };
+            let deg = nbrs.len();
+            if deg == 0 {
+                continue;
+            }
+
+            let m1 = (deg - 1) / 2;
+            let m2 = deg / 2;
+            let medians = if left_to_right { [m1, m2] } else { [m2, m1] };
+
+            for med in medians {
+                if align[vertex] != vertex {
+                    break;
+                }
+                let (nbr, seg_idx) = nbrs[med];
+                if conflicts[seg_idx] {
+                    continue;
+                }
+                let pos_nbr = bk.pos_in_layer[nbr];
+                let monotonic = match last_aligned_pos {
+                    None => true,
+                    Some(prev_pos) => {
+                        if left_to_right {
+                            prev_pos < pos_nbr
+                        } else {
+                            prev_pos > pos_nbr
+                        }
+                    }
+                };
+                if monotonic {
+                    align[nbr] = vertex;
+                    root[vertex] = root[nbr];
+                    align[vertex] = root[vertex];
+                    last_aligned_pos = Some(pos_nbr);
+                }
+            }
+        }
+    }
+
+    (root, align)
+}
+
+/// Brandes–Köpf Algorithm 3 (stack-safe iterative variant): pack aligned blocks tightly
+/// with exact variable-size separation.
+fn horizontal_compaction(
+    ctx: &PipelineContext<'_>,
+    bk: &BkGraph<'_>,
+    root: &[usize],
+    align: &[usize],
+    left_to_right: bool,
+    frame: AxisFrame,
+) -> Vec<f32> {
+    let n = bk.total_count;
+    let mut sink: Vec<usize> = (0..n).collect();
+    let mut shift = vec![f32::INFINITY; n];
+    let mut x = vec![f32::NAN; n];
+
+    // Collect block root processing order via iterative post-order DFS over block predecessors.
+    let mut state = vec![0_u8; n]; // 0 = unvisited, 1 = on stack, 2 = placed
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+
+    for v in 0..n {
+        if root[v] != v || state[v] == 2 {
+            continue;
+        }
+        stack.push((v, false));
+
+        while let Some((cur_root, expanded)) = stack.pop() {
+            if expanded {
+                if state[cur_root] == 2 {
+                    continue;
+                }
+                place_single_block(
+                    ctx,
+                    bk,
+                    cur_root,
+                    root,
+                    align,
+                    left_to_right,
+                    frame,
+                    &mut sink,
+                    &mut shift,
+                    &mut x,
+                );
+                state[cur_root] = 2;
+                continue;
+            }
+
+            if state[cur_root] != 0 {
+                continue;
+            }
+            state[cur_root] = 1;
+            stack.push((cur_root, true));
+
+            // Push unplaced predecessor blocks along this aligned chain.
+            let mut w = cur_root;
+            loop {
+                if let Some(pred) = layer_neighbor(bk, w, left_to_right) {
+                    let u = root[pred];
+                    if state[u] == 0 {
+                        stack.push((u, false));
+                    }
+                }
+                w = align[w];
+                if w == cur_root {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Apply class shifts and assign every vertex its root's coordinate.
+    let mut coords = vec![0.0_f32; n];
+    for v in 0..n {
+        let r = root[v];
+        let mut coord = if x[r].is_nan() { 0.0 } else { x[r] };
+        let s = sink[r];
+        if shift[s].is_finite() {
+            if left_to_right {
+                coord += shift[s];
+            } else {
+                coord -= shift[s];
+            }
+        }
+        coords[v] = if left_to_right { coord } else { -coord };
+    }
+
+    coords
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_single_block(
+    ctx: &PipelineContext<'_>,
+    bk: &BkGraph<'_>,
+    v: usize,
+    root: &[usize],
+    align: &[usize],
+    left_to_right: bool,
+    frame: AxisFrame,
+    sink: &mut [usize],
+    shift: &mut [f32],
+    x: &mut [f32],
+) {
+    x[v] = 0.0;
+    let mut w = v;
+    loop {
+        if let Some(pred) = layer_neighbor(bk, w, left_to_right) {
+            let u = root[pred];
+            if !x[u].is_nan() {
+                let delta = center_distance(ctx, bk.real_count, pred, w, frame);
+                if sink[v] == v {
+                    sink[v] = sink[u];
+                }
+                if sink[v] == sink[u] {
+                    let candidate = x[u] + delta;
+                    if candidate > x[v] {
+                        x[v] = candidate;
+                    }
+                } else {
+                    let candidate = x[v] - x[u] - delta;
+                    if candidate < shift[sink[u]] {
+                        shift[sink[u]] = candidate;
+                    }
+                }
+            }
+        }
+        w = align[w];
+        if w == v {
+            break;
+        }
+    }
+}
+
+/// Return the immediate predecessor (when `left_to_right`) or successor (when `!left_to_right`)
+/// of vertex `w` within its layer.
+fn layer_neighbor(bk: &BkGraph<'_>, w: usize, left_to_right: bool) -> Option<usize> {
+    let layer = &bk.layers[bk.layer_of[w]];
+    let pos = bk.pos_in_layer[w];
+    if left_to_right {
+        (pos > 0).then(|| layer[pos - 1])
+    } else {
+        (pos + 1 < layer.len()).then(|| layer[pos + 1])
+    }
+}
+
+/// Align all 4 biased layouts to the narrowest layout and take the average of the two medians.
+fn combine_median_balanced(
+    ctx: &PipelineContext<'_>,
+    bk: &BkGraph<'_>,
+    layouts: &[Vec<f32>; 4],
+    frame: AxisFrame,
+) -> Vec<f32> {
+    let n = bk.total_count;
+    let mut mins = [0.0_f32; 4];
+    let mut maxs = [0.0_f32; 4];
+    let mut min_width = f32::INFINITY;
+    let mut min_idx = 0_usize;
+
+    for (i, layout) in layouts.iter().enumerate() {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for (v, &c) in layout.iter().enumerate() {
+            let half = 0.5 * vertex_secondary_dim(ctx, bk.real_count, v, frame);
+            if c - half < lo {
+                lo = c - half;
+            }
+            if c + half > hi {
+                hi = c + half;
+            }
+        }
+        mins[i] = lo;
+        maxs[i] = hi;
+        let w = hi - lo;
+        if w < min_width {
+            min_width = w;
+            min_idx = i;
+        }
+    }
+
+    let mut shifts = [0.0_f32; 4];
+    for i in 0..4 {
+        // Indices 0 and 2 are left-aligned; indices 1 and 3 are right-aligned.
+        shifts[i] = if i % 2 == 0 {
+            mins[min_idx] - mins[i]
+        } else {
+            maxs[min_idx] - maxs[i]
+        };
+    }
+
+    let mut combined = vec![0.0_f32; n];
+    for v in 0..n {
+        let mut vals = [
+            layouts[0][v] + shifts[0],
+            layouts[1][v] + shifts[1],
+            layouts[2][v] + shifts[2],
+            layouts[3][v] + shifts[3],
+        ];
+        // Tiny 4-element sorting network (zero allocations, minimal WASM codegen).
+        if vals[0] > vals[1] {
+            vals.swap(0, 1);
+        }
+        if vals[2] > vals[3] {
+            vals.swap(2, 3);
+        }
+        if vals[0] > vals[2] {
+            vals.swap(0, 2);
+        }
+        if vals[1] > vals[3] {
+            vals.swap(1, 3);
+        }
+        if vals[1] > vals[2] {
+            vals.swap(1, 2);
+        }
+        combined[v] = 0.5 * (vals[1] + vals[2]);
+    }
+
+    combined
+}
+
+/// Align raw Brandes–Köpf coordinates to the median prior offset and gently blend
+/// matched real nodes toward prior Mental-Map secondary centers before final separation.
+fn apply_mental_map_damping(
+    ctx: &PipelineContext<'_>,
+    layers: &[Vec<usize>],
+    real_count: usize,
+    centers: &mut [f32],
+    frame: AxisFrame,
+) {
+    let w = ctx.options.stability_weight;
+    if w <= 0.0 || ctx.mental_map.is_empty() {
+        return;
+    }
+
+    // First align the entire layout by the median delta relative to prior placements
+    // so relative Brandes–Köpf balance is preserved while minimizing global translation drift.
+    let mut deltas: Vec<f32> = Vec::new();
+    for layer in layers {
+        for &v in layer {
+            if v < real_count {
+                if let Some(prev) = ctx.mental_map.get(ctx.graph.nodes[v].id) {
+                    let s_dim = vertex_secondary_dim(ctx, real_count, v, frame);
+                    let prev_center = frame.secondary_of(prev.x, prev.y) + s_dim * 0.5;
+                    deltas.push(prev_center - centers[v]);
+                }
+            }
+        }
+    }
+    if deltas.is_empty() {
+        return;
+    }
+
+    sort_by(&mut deltas, f32::total_cmp);
+    let median_delta = deltas[deltas.len() / 2];
+    for c in centers.iter_mut() {
+        *c += median_delta;
+    }
+
+    // Blend matched real nodes toward their exact prior secondary centers.
+    for layer in layers {
+        for &v in layer {
+            if v < real_count {
+                if let Some(prev) = ctx.mental_map.get(ctx.graph.nodes[v].id) {
+                    let s_dim = vertex_secondary_dim(ctx, real_count, v, frame);
+                    let prev_center = frame.secondary_of(prev.x, prev.y) + s_dim * 0.5;
+                    centers[v] = centers[v] * (1.0 - w) + prev_center * w;
+                }
+            }
+        }
+    }
+}
+
+/// Enforce exact non-overlapping separation within every layer and normalize minimum edge to `padding`.
+fn enforce_separation_and_normalize(
+    ctx: &PipelineContext<'_>,
+    layers: &[Vec<usize>],
+    real_count: usize,
+    centers: &mut [f32],
+    frame: AxisFrame,
+) -> f32 {
+    for layer in layers {
+        for i in 1..layer.len() {
+            let prev = layer[i - 1];
+            let cur = layer[i];
+            let min_cur = centers[prev] + center_distance(ctx, real_count, prev, cur, frame);
+            if centers[cur] < min_cur {
+                centers[cur] = min_cur;
+            }
+        }
+    }
+
+    let mut min_edge = f32::INFINITY;
+    let mut max_edge = f32::NEG_INFINITY;
+    for (v, &c) in centers.iter().enumerate() {
+        let half = 0.5 * vertex_secondary_dim(ctx, real_count, v, frame);
+        if c - half < min_edge {
+            min_edge = c - half;
+        }
+        if c + half > max_edge {
+            max_edge = c + half;
+        }
+    }
+
+    if !min_edge.is_finite() {
+        return ctx.options.padding * 2.0;
+    }
+
+    let shift = ctx.options.padding - min_edge;
+    for c in centers.iter_mut() {
+        *c += shift;
+    }
+
+    (max_edge - min_edge) + ctx.options.padding * 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use crate::index::MentalMapIndex;
+    use crate::model::{Edge, Graph, LayoutOptions, Node};
+    use crate::pipeline::crossing::BarycenterCrossingMinimizer;
+    use crate::pipeline::cycle_break::GreedyFasCycleBreaker;
+    use crate::pipeline::layering::LongestPathLayerer;
+    use crate::pipeline::traits::{CrossingMinimizer, CycleBreaker, LayerAssigner};
+
+    use super::*;
+
+    #[test]
+    fn straightens_linear_chain_and_balances_diamond() {
+        let graph = Graph {
+            nodes: vec![
+                Node::new(0, 120.0, 48.0),
+                Node::new(1, 120.0, 48.0),
+                Node::new(2, 120.0, 48.0),
+                Node::new(3, 120.0, 48.0),
+            ],
+            edges: vec![
+                Edge::new(0, 0, 1),
+                Edge::new(1, 0, 2),
+                Edge::new(2, 1, 3),
+                Edge::new(3, 2, 3),
+            ],
+            ..Graph::default()
+        };
+        let opts = LayoutOptions::default();
+        let mm = MentalMapIndex::from_graph(&graph);
+        let ctx = PipelineContext {
+            graph: &graph,
+            options: &opts,
+            mental_map: &mm,
+        };
+        let acyclic = GreedyFasCycleBreaker.break_cycles(&ctx);
+        let layered = LongestPathLayerer.assign_layers(&ctx, acyclic);
+        let ordered = BarycenterCrossingMinimizer.minimize_crossings(&ctx, layered);
+        let placed = BrandesKopfPlacer.assign_coordinates(&ctx, ordered);
+
+        // Diamond root (0) and sink (3) should align symmetrically on the same horizontal centerline.
+        assert!((placed.nodes[0].y - placed.nodes[3].y).abs() < 1e-2);
+        // Middle nodes (1, 2) must be separated by at least node_spacing.
+        let top = placed.nodes[1].y.min(placed.nodes[2].y);
+        let bot = placed.nodes[1].y.max(placed.nodes[2].y);
+        assert!(bot >= top + 48.0 + opts.node_spacing - 1e-2);
+    }
+}
