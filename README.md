@@ -27,7 +27,7 @@ pnpm build:site
 python3 -m http.server 4173 --directory dist-site
 ```
 
-Open <http://localhost:4173>. To use the SDK in another project before a registry release, [build and install the local packages](docs/RELEASE.md). For example, after installing the SDK in Node:
+Open <http://localhost:4173>. To try the SDK before the first registry release, [build and install the local packages](docs/RELEASE.md#rehearse-the-packages). Maintainers can [rehearse or publish an alpha through GitHub Actions](docs/RELEASE.md#registry-alpha-releases). After installing the SDK in Node:
 
 ```js
 import { initOrthel } from "orthel";

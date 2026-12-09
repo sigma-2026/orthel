@@ -27,7 +27,7 @@ pnpm build:site
 python3 -m http.server 4173 --directory dist-site
 ```
 
-打开 <http://localhost:4173>。接入自己的项目，请看[本地打包与安装](docs/RELEASE.md)或 [React Flow 端口和追加分支示例](packages/react-flow/README.md)。SDK 和适配器可从本地包直接安装，无需等待 npm 发布。
+打开 <http://localhost:4173>。接入自己的项目，请看[本地打包与安装](docs/RELEASE.md#rehearse-the-packages)或 [React Flow 端口和追加分支示例](packages/react-flow/README.md)。首次上架前可直接安装本地包；维护者可以在 GitHub Actions [演练或按版本标签发布 alpha](docs/RELEASE.md#registry-alpha-releases)。
 
 ## 实测结果
 

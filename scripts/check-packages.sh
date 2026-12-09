@@ -69,4 +69,8 @@ fn main() {
 }
 RS
 cargo run --offline --manifest-path "$tmp/native/Cargo.toml"
+if [[ -n "${RELEASE_ARCHIVES:-}" ]]; then
+  mkdir -p "$RELEASE_ARCHIVES"
+  cp "$tmp"/tarballs/*.tgz "$tmp"/cargo/package/*.crate "$RELEASE_ARCHIVES/"
+fi
 echo 'PASS: three npm tarballs and two native Rust archives installed and exercised; five MIT notices match.'

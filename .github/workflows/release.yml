@@ -1,51 +1,110 @@
-name: Registry release (manual)
+name: Registry alpha release
+
 on:
+  push:
+    tags: ['v*.*.*-alpha.*']
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the matching alpha tag to crates.io and npm (otherwise validate only)
+        description: Publish on a matching alpha tag (off = read-only rehearsal)
         type: boolean
         default: false
+
 permissions:
   contents: read
 
 jobs:
   verify:
+    if: github.event_name != 'push' || !github.event.deleted
     uses: ./.github/workflows/ci.yml
-  publish:
+    with:
+      release_archives: true
+
+  plan:
     needs: verify
-    if: inputs.publish
+    runs-on: ubuntu-latest
+    outputs:
+      cargo: ${{ steps.plan.outputs.cargo }}
+      npm: ${{ steps.plan.outputs.npm }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: registry-archives
+          path: ${{ runner.temp }}/registry-archives
+      - name: Check the tag, archive manifests and immutable registry versions
+        id: plan
+        env:
+          WILL_PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          args=(plan "$RUNNER_TEMP/registry-archives")
+          if [[ "$GITHUB_REF_TYPE" == tag || "$WILL_PUBLISH" == true ]]; then
+            args+=(--ref "$GITHUB_REF")
+          fi
+          python3 scripts/registry_release.py "${args[@]}"
+
+  publish:
+    needs: plan
+    if: >-
+      ${{ (github.event_name == 'push' || inputs.publish) &&
+          (needs.plan.outputs.cargo == 'true' || needs.plan.outputs.npm == 'true') }}
     runs-on: ubuntu-latest
     environment: registry-release
+    concurrency:
+      group: registry-writes
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Require an explicit matching alpha tag
-        run: |
-          version=$(node -p "require('./package.json').version")
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
-          [[ "$GITHUB_REF" = "refs/tags/v$version" ]]
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: registry-archives
+          path: ${{ runner.temp }}/registry-archives
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
+        if: needs.plan.outputs.cargo == 'true'
         with:
           toolchain: 1.96.0
-          targets: wasm32-unknown-unknown
-      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: needs.plan.outputs.npm == 'true'
         with:
-          version: 8.15.3
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
-          cache: pnpm
-      - run: bash scripts/install-binaryen-linux.sh
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build && pnpm build:wasm:simd
-      - name: Publish the native crates in dependency order
+          node-version: 24
+          package-manager-cache: false
+          registry-url: ${{ vars.REGISTRY_BOOTSTRAP == 'true' && 'https://registry.npmjs.org' || '' }}
+      - name: Check both first-release credentials before uploading anything
+        if: vars.REGISTRY_BOOTSTRAP == 'true'
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          NEED_CARGO: ${{ needs.plan.outputs.cargo }}
+          NEED_NPM: ${{ needs.plan.outputs.npm }}
+          HAVE_CARGO: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+          HAVE_NPM: ${{ secrets.NPM_TOKEN != '' }}
         run: |
-          cargo publish -p orthel-core
-          cargo publish -p orthel-abi
-      - name: Publish SDKs under the alpha dist-tag
+          [[ "$NEED_CARGO" != true || "$HAVE_CARGO" == true ]] || { echo 'Missing first-release crates.io authorization'; exit 1; }
+          [[ "$NEED_NPM" != true || "$HAVE_NPM" == true ]] || { echo 'Missing first-release npm authorization'; exit 1; }
+      - name: Exchange GitHub identity for a short-lived crates.io credential
+        if: needs.plan.outputs.cargo == 'true' && vars.REGISTRY_BOOTSTRAP != 'true'
+        id: crates
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+      - name: Publish core, then ABI
+        if: needs.plan.outputs.cargo == 'true'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm -r --filter "./packages/*" publish --tag alpha --access public --no-git-checks
+          CARGO_REGISTRY_TOKEN: ${{ vars.REGISTRY_BOOTSTRAP == 'true' && secrets.CARGO_REGISTRY_TOKEN || steps.crates.outputs.token }}
+        run: |
+          : "${CARGO_REGISTRY_TOKEN:?Missing crates.io authorization}"
+          python3 scripts/registry_release.py cargo "$RUNNER_TEMP/registry-archives" --ref "$GITHUB_REF"
+      - name: Publish the checked tarballs to npm under alpha
+        if: needs.plan.outputs.npm == 'true'
+        env:
+          BOOTSTRAP: ${{ vars.REGISTRY_BOOTSTRAP }}
+          NODE_AUTH_TOKEN: ${{ vars.REGISTRY_BOOTSTRAP == 'true' && secrets.NPM_TOKEN || '' }}
+        run: |
+          if [[ "$BOOTSTRAP" == true ]]; then
+            : "${NODE_AUTH_TOKEN:?Missing first-release npm authorization}"
+            unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          fi
+          python3 scripts/registry_release.py npm "$RUNNER_TEMP/registry-archives" --ref "$GITHUB_REF"
