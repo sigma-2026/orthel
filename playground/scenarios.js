@@ -1,7 +1,10 @@
+import { researchGraph } from "./research.js";
+
 /**
  * Real-world business integration scenarios for the Orthel interactive showcase.
  *
  * Each scenario executes through an actual workspace package:
+ * - `research` -> editable flat DAG using createFlowStream and FlowRoutingSession
  * - `agent`   -> `@orthel/react-flow` (`FlowLayoutSession`)
  * - `cloud`   -> `@orthel/elk-compat` (`ElkCompat`)
  * - `lineage` -> `@orthel/elk-compat` (`ElkCompat`)
@@ -10,20 +13,15 @@
  */
 
 export const SCENARIOS = {
+  research: {
+    id: "research", title: "Research agent",
+    defaults: { direction: "right", algorithm: "layered", layeringStrategy: "networkSimplex", placementStrategy: "balanced",
+      edgeStyle: "rounded", stabilityWeight: 0.85, groupPaddingTop: 44, aspectRatio: 0, preserveModelOrder: false },
+    build: researchGraph,
+  },
   agent: {
     id: "agent",
-    tabLabel: "AI Agent Workflow",
-    pkgBadge: "@orthel/react-flow",
-    title: "AI Agent Orchestration (React Flow Session)",
-    description:
-      "Runs through @orthel/react-flow FlowLayoutSession with asymmetric group header bars (groupPaddingTop), HEAD/TAIL branch labels, retry cycles, and live incremental Mental-Map stability.",
-    features: [
-      "FlowLayoutSession",
-      "groupPaddingTop",
-      "HEAD / TAIL Labels",
-      "Mental-Map Churn",
-      "Retry Cycle + Self-Loop",
-    ],
+    title: "Tool orchestration",
     defaults: {
       direction: "right",
       algorithm: "layered",
@@ -171,18 +169,7 @@ export const SCENARIOS = {
 
   cloud: {
     id: "cloud",
-    tabLabel: "Cloud VPC Architecture",
-    pkgBadge: "@orthel/elk-compat",
-    title: "Multi-Level Nested Cloud VPC + 2D Shelf Packing",
-    description:
-      "Drop-in ELK JSON routed by @orthel/elk-compat: 2-level nested VPC/Subnets with asymmetric header padding, border-clipped container edges, node label auto-sizing, and aspectRatio 2D packing for detached ops services.",
-    features: [
-      "ElkCompat Drop-In",
-      "2-Level Nested Groups",
-      "Container Border Clip",
-      "aspectRatio 2D Pack",
-      "node.labels Sizing",
-    ],
+    title: "Cloud network",
     defaults: {
       direction: "right",
       algorithm: "layered",
@@ -286,18 +273,7 @@ export const SCENARIOS = {
 
   lineage: {
     id: "lineage",
-    tabLabel: "Data Lineage & Bus",
-    pkgBadge: "@orthel/elk-compat",
-    title: "Hyperedge Bus, FIXED_RATIO Ports & Model Order",
-    description:
-      "Showcases 2->2 hyperedge synthesis with glowing orthogonal junctionPoints, fractional FIXED_RATIO port anchors, and live toggle for considerModelOrder (lock declaration order vs minimize crossings).",
-    features: [
-      "Hyperedge 2->2",
-      "junctionPoints",
-      "FIXED_RATIO Ports",
-      "considerModelOrder",
-      "HEAD / TAIL Labels",
-    ],
+    title: "Data lineage",
     defaults: {
       direction: "right",
       algorithm: "layered",
@@ -432,17 +408,7 @@ export const SCENARIOS = {
 
   org: {
     id: "org",
-    tabLabel: "Org Tree & Splines",
-    pkgBadge: "orthel native",
-    title: "Multi-Algorithm (Tree / Force / Layered) + Smooth Splines",
-    description:
-      "Direct native OrthelEngine invocation showcasing Tidy Tree (MrTree-style) hierarchy, one-click switch to Force-Directed or Layered, and cubic-Bezier spline paths via pointsToSplineSvgPath().",
-    features: [
-      "Tidy Tree Algorithm",
-      "Force-Directed Mode",
-      "pointsToSplineSvgPath",
-      "4-Direction Flow",
-    ],
+    title: "Org chart",
     defaults: {
       direction: "down",
       algorithm: "tree",
@@ -495,17 +461,7 @@ export const SCENARIOS = {
 
   stress: {
     id: "stress",
-    tabLabel: "120-Node Live Stress",
-    pkgBadge: "orthel native",
-    title: "120-Node Multi-Module DAG (Sub-Millisecond WASM Speed)",
-    description:
-      "Procedurally generated 120-node, 4-module enterprise graph with cross-module long edges and labels — laid out live in the browser via the 87.5 KB orthel.wasm binary.",
-    features: [
-      "120 Nodes / 180+ Edges",
-      "4 Grouped Modules",
-      "Sub-ms WASM Engine",
-      "Pan & Zoom Canvas",
-    ],
+    title: "Service mesh",
     defaults: {
       direction: "right",
       algorithm: "layered",

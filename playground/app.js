@@ -1,3 +1,5 @@
+import { boundsOf, draw, esc, thumbnail } from "./drawing.js";
+import { createResearchEditor } from "./research.js";
 import {
   extractJunctionPoints,
   initOrthel,
@@ -16,8 +18,6 @@ const els = {
   coldBadge: $("cold-badge"),
   scenarioTabs: $("scenario-tabs"),
   bannerTitle: $("banner-title"),
-  bannerDesc: $("banner-desc"),
-  bannerChips: $("banner-chips"),
   stage: $("canvas-stage"),
   svg: $("viewport-svg"),
   zoomLabel: $("zoom-label"),
@@ -54,7 +54,9 @@ let engine = null;
 let elkCompat = null;
 let wasmBytesLen = 0;
 
-let activeScenarioId = "agent";
+let activeScenarioId = "research";
+let editor = null;
+let revision = 0;
 let currentModel = null;
 let rfSession = null;
 let nativePrevLayout = undefined;
@@ -64,16 +66,15 @@ let lastRenderScene = null;
 
 // Viewport pan/zoom state
 const view = { x: 0, y: 0, scale: 1 };
-let isPanning = false;
-let panStart = { x: 0, y: 0, vx: 0, vy: 0 };
-
+let pointer = null;
 function readControls() {
   const stabilityWeight = Number(els.stability.value);
   const groupPaddingTop = Number(els.padTop.value);
   const aspectRatio = Number(els.aspect.value);
   els.stabilityVal.textContent = stabilityWeight.toFixed(2);
   els.padTopVal.textContent = `${groupPaddingTop} px`;
-  els.aspectVal.textContent = aspectRatio === 0 ? "Off" : aspectRatio.toFixed(1);
+  els.aspectVal.textContent =
+    aspectRatio === 0 ? "Off" : aspectRatio.toFixed(1);
   return {
     direction: els.direction.value,
     algorithm: els.algorithm.value,
@@ -98,14 +99,6 @@ function applyControls(defaults) {
   els.aspect.value = String(defaults.aspectRatio);
   els.modelOrder.checked = Boolean(defaults.preserveModelOrder);
   readControls();
-}
-
-function esc(s) {
-  return String(s ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 function pathForPoints(points, style) {
@@ -136,10 +129,17 @@ function syncJsonEditor() {
   }
   els.jsonEditor.value = JSON.stringify(payload, null, 2);
   els.jsonStatus.classList.remove("error");
-  els.jsonStatus.textContent = `Showing ${currentModel.kind} JSON. Edit or paste React Flow { nodes, edges } or ELK { children, edges }.`;
+  els.jsonStatus.textContent = `Format: ${currentModel.kind}.`;
 }
 
-function applyCustomJson() {
+async function applyCustomJson() {
+  const previous = {
+    currentModel,
+    rfSession,
+    nativePrevLayout,
+    selectedNodeId,
+    editor,
+  };
   try {
     const parsed = JSON.parse(els.jsonEditor.value);
     rfSession = null;
@@ -186,8 +186,20 @@ function applyCustomJson() {
         "Expected React Flow `{ nodes, edges }` or ELK `{ id, children, edges }` JSON.",
       );
     }
-    runCurrentLayout(true);
+    currentModel.customJson = true;
+    editor = null;
+    await runCurrentLayout(true);
+    els.bannerTitle.textContent = "Custom graph";
+    $("folio").textContent = "GRAPH JSON";
+    $("canvas-hint").textContent = "Drag to pan · Scroll to zoom";
+    for (const b of els.scenarioTabs.querySelectorAll("button")) {
+      b.classList.remove("active");
+      b.setAttribute("aria-pressed", "false");
+    }
+    $("settings").close();
   } catch (err) {
+    ({ currentModel, rfSession, nativePrevLayout, selectedNodeId, editor } =
+      previous);
     els.jsonStatus.classList.add("error");
     els.jsonStatus.textContent = `JSON error: ${err.message}`;
   }
@@ -237,7 +249,9 @@ function runReactFlowScenario(model, opts) {
   for (const n of out.nodes) {
     const isGroup = model.nodes.some((child) => child.parentId === n.id);
     if (isGroup) continue;
-    const parentPos = n.parentId ? posById.get(n.parentId) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
+    const parentPos = n.parentId
+      ? (posById.get(n.parentId) ?? { x: 0, y: 0 })
+      : { x: 0, y: 0 };
     nodes.push({
       id: n.id,
       title: n.data?.title ?? n.id,
@@ -310,7 +324,10 @@ async function runElkScenario(model) {
           wasReversed: false,
           label: s === 0 ? firstLbl?.text : undefined,
           labelPos:
-            s === 0 && firstLbl && Number.isFinite(firstLbl.x) && Number.isFinite(firstLbl.y)
+            s === 0 &&
+            firstLbl &&
+            Number.isFinite(firstLbl.x) &&
+            Number.isFinite(firstLbl.y)
               ? { x: firstLbl.x + ox, y: firstLbl.y + oy }
               : undefined,
           labelWidth: firstLbl?.width ?? 0,
@@ -405,7 +422,11 @@ function runNativeScenario(model, opts) {
   nativePrevLayout = toPreviousLayout(res);
 
   const nodes = res.nodes.map((n, i) => {
-    const m = model.nodeMeta[i] ?? { title: `Node ${n.id}`, subtitle: "", accent: "#38bdf8" };
+    const m = model.nodeMeta[i] ?? {
+      title: `Node ${n.id}`,
+      subtitle: "",
+      accent: "#38bdf8",
+    };
     return {
       id: String(n.id),
       title: m.title,
@@ -464,154 +485,57 @@ function runNativeScenario(model, opts) {
 
 function renderScene(scene, opts) {
   lastRenderScene = scene;
-  const compactMode = scene.nodes.length > 40;
-  const parts = [];
-
-  parts.push(`<defs>
-    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#64748b"/>
-    </marker>
-    <marker id="arr-rev" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#fbbf24"/>
-    </marker>
-    <marker id="arr-hyper" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#38bdf8"/>
-    </marker>
-  </defs>`);
-
-  parts.push(`<g id="world-root" transform="translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.scale.toFixed(3)})">`);
-
-  // 1. Compound group containers (outermost first) with real Header Bars
-  const sortedGroups = [...scene.groups].sort((a, b) => a.depth - b.depth);
-  for (const g of sortedGroups) {
-    const hdrH = Math.min(28, Math.max(22, opts.groupPaddingTop - 8));
-    parts.push(`<g class="group-box">
-      <rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="12"
-        fill="${g.accent}" fill-opacity="${g.depth === 0 ? "0.06" : "0.09"}"
-        stroke="${g.accent}" stroke-opacity="0.45" stroke-width="1.4" stroke-dasharray="6 4"/>
-      <path d="M ${g.x + 12} ${g.y} H ${g.x + g.width - 12} Q ${g.x + g.width} ${g.y} ${g.x + g.width} ${g.y + 12} V ${g.y + hdrH} H ${g.x} V ${g.y + 12} Q ${g.x} ${g.y} ${g.x + 12} ${g.y} Z"
-        fill="${g.accent}" fill-opacity="0.14"/>
-      <circle cx="${g.x + 14}" cy="${g.y + hdrH / 2}" r="3.5" fill="${g.accent}"/>
-      <text x="${g.x + 25}" y="${g.y + hdrH / 2 + 4}" fill="#e2e8f0" font-size="11.5" font-weight="600" font-family="Inter, system-ui, sans-serif">${esc(g.title)}</text>
-    </g>`);
-  }
-
-  // 2. Orthogonal / Spline edges
-  for (const e of scene.edges) {
-    if (!e.points || e.points.length < 2) continue;
-    const d = pathForPoints(e.points, opts.edgeStyle);
-    const stroke = e.isHyper ? "#38bdf8" : e.wasReversed ? "#fbbf24" : "#64748b";
-    const marker = e.isHyper ? "url(#arr-hyper)" : e.wasReversed ? "url(#arr-rev)" : "url(#arr)";
-    const dash = e.wasReversed ? ' stroke-dasharray="5 4"' : "";
-    parts.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${compactMode ? 1.25 : 1.9}" stroke-linecap="round" stroke-linejoin="round"${dash} marker-end="${marker}"/>`);
-  }
-
-  // 3. Shared orthogonal junctionPoints (hyperedges & co-sourced trunks)
-  for (const jp of scene.junctions) {
-    parts.push(`<circle cx="${jp.x}" cy="${jp.y}" r="5.5" fill="#38bdf8" fill-opacity="0.22"/>`);
-    parts.push(`<circle cx="${jp.x}" cy="${jp.y}" r="3.2" fill="#38bdf8" stroke="#070b14" stroke-width="1.2"/>`);
-  }
-
-  // 4. Nodes (rich business cards)
-  for (const n of scene.nodes) {
-    const isSel = selectedNodeId === n.id;
-    const cls = isSel ? "node-group selected" : "node-group";
-    if (compactMode) {
-      parts.push(`<g class="${cls}" data-node-id="${esc(n.id)}">
-        <rect class="node-body" x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="6"
-          fill="#111a2e" stroke="${n.accent}" stroke-opacity="0.7" stroke-width="1.2"/>
-        <text x="${n.x + n.width / 2}" y="${n.y + n.height / 2 + 3.5}" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">${esc(n.title)}</text>
-      </g>`);
-    } else {
-      const hasSub = Boolean(n.subtitle);
-      const titleY = hasSub ? n.y + n.height / 2 - 3 : n.y + n.height / 2 + 4;
-      parts.push(`<g class="${cls}" data-node-id="${esc(n.id)}">
-        <rect class="node-body" x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="9"
-          fill="#0f172a" stroke="#334155" stroke-width="1.4"/>
-        <rect x="${n.x}" y="${n.y}" width="4" height="${n.height}" rx="2" fill="${n.accent}"/>
-        <text x="${n.x + 14}" y="${titleY}" fill="#f8fafc" font-size="12.5" font-weight="600" font-family="Inter, system-ui, sans-serif">${esc(n.title)}</text>
-        ${
-          hasSub
-            ? `<text x="${n.x + 14}" y="${n.y + n.height / 2 + 13}" fill="#94a3b8" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">${esc(n.subtitle)}</text>`
-            : ""
-        }
-      </g>`);
-    }
-  }
-
-  // 5. Explicit port pins
-  for (const p of scene.ports) {
-    parts.push(`<circle cx="${p.x}" cy="${p.y}" r="4" fill="#38bdf8" stroke="#070b14" stroke-width="1.5"/>`);
-  }
-
-  // 6. Edge label pills (placed strictly without node/label collisions)
-  for (const e of scene.edges) {
-    if (!e.label || !e.labelPos) continue;
-    const lw = Math.max(e.labelWidth || 0, e.label.length * 7 + 12);
-    const lh = Math.max(e.labelHeight || 0, 18);
-    const lx = e.labelPos.x;
-    const ly = e.labelPos.y;
-    const stroke = e.wasReversed ? "#fbbf24" : e.isHyper ? "#38bdf8" : "#475569";
-    parts.push(`<g>
-      <rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" rx="5" fill="#0b1120" stroke="${stroke}" stroke-width="1"/>
-      <text x="${lx + lw / 2}" y="${ly + lh / 2 + 3.5}" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">${esc(e.label)}</text>
-    </g>`);
-  }
-
-  parts.push(`</g>`);
-  els.svg.innerHTML = parts.join("");
-
-  // Bind click-to-inspect on nodes
-  for (const g of els.svg.querySelectorAll(".node-group")) {
-    g.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      selectedNodeId = g.getAttribute("data-node-id");
-      updateInspector(scene);
-      renderScene(scene, opts);
-    });
-  }
-
-  // Update telemetry HUD
-  els.hudLayout.textContent = `${scene.layoutMs.toFixed(2)} ms`;
-  els.hudCounts.textContent = `${scene.nodes.length}N / ${scene.edges.length}E`;
-  els.hudCrossings.textContent =
-    typeof scene.metrics.crossings === "number" ? String(scene.metrics.crossings) : "—";
-  if (els.hudBends) {
-    els.hudBends.textContent = String(countSceneBends(scene.edges));
-  }
-  els.hudDrift.textContent = `${(scene.metrics.meanDisplacement ?? 0).toFixed(1)} px`;
-  updateInspector(scene);
-}
-
-function updateInspector(scene) {
-  if (!selectedNodeId) {
-    els.inspector.innerHTML = `Click any node on the canvas to inspect its placed coordinates, dimensions, and group.`;
-    return;
-  }
-  const n = scene.nodes.find((item) => item.id === selectedNodeId);
-  if (!n) {
-    els.inspector.innerHTML = `Click any node on the canvas to inspect its placed coordinates, dimensions, and group.`;
-    return;
-  }
-  els.inspector.innerHTML =
-    `<strong>${esc(n.title)}</strong> (${esc(n.id)})<br>` +
-    `pos: (${n.x.toFixed(1)}, ${n.y.toFixed(1)})<br>` +
-    `size: ${n.width.toFixed(0)} × ${n.height.toFixed(0)} px` +
-    (n.layer !== undefined ? `<br>layer: ${n.layer}, order: ${n.order}` : "") +
-    (n.groupId ? `<br>group: ${esc(n.groupId)}` : "");
+  els.svg.innerHTML = draw(scene, selectedNodeId, !!editor, (points) =>
+    pathForPoints(points, opts.edgeStyle),
+  );
+  applyViewportTransform();
+  els.hudLayout.textContent = scene.layoutMs.toFixed(2) + " ms";
+  els.hudCounts.textContent =
+    `${scene.nodes.length} node${scene.nodes.length === 1 ? "" : "s"} · ${scene.edges.length} edge${scene.edges.length === 1 ? "" : "s"}`;
+  els.hudCrossings.textContent = scene.metrics.crossings ?? "—";
+  els.hudBends.textContent = countSceneBends(scene.edges);
+  els.hudDrift.textContent =
+    scene.metrics.meanDisplacement == null
+      ? "—"
+      : scene.metrics.meanDisplacement.toFixed(1) + " px";
+  const n = scene.nodes.find((n) => n.id === selectedNodeId);
+  els.inspector.hidden = !n;
+  if (n)
+    els.inspector.innerHTML =
+      "<strong>" +
+      esc(n.title) +
+      "</strong>" +
+      Math.round(n.x) +
+      ", " +
+      Math.round(n.y) +
+      " · " +
+      Math.round(n.width) +
+      " × " +
+      Math.round(n.height) +
+      (n.groupId ? " · " + esc(n.groupId) : "");
 }
 
 function fitViewport(scene) {
-  const rect = els.stage.getBoundingClientRect();
-  const padX = 64;
-  const padTop = 104;
-  const padBottom = 86;
-  const availW = Math.max(200, rect.width - padX * 2);
-  const availH = Math.max(160, rect.height - padTop - padBottom);
-  const scale = Math.min(1.15, Math.max(0.2, Math.min(availW / Math.max(1, scene.width), availH / Math.max(1, scene.height))));
-  view.scale = scale;
-  view.x = (rect.width - scene.width * scale) / 2;
-  view.y = padTop + (availH - scene.height * scale) / 2;
+  const rect = els.stage.getBoundingClientRect(),
+    b = boundsOf(scene);
+  const pad = rect.width < 580 ? 14 : Math.min(52, rect.width * 0.045);
+  view.scale = Math.max(
+    0.015,
+    Math.min(1.55, (rect.width - 2 * pad) / b.w, (rect.height - 2 * pad) / b.h),
+  );
+  view.x = (rect.width - b.w * view.scale) / 2 - b.x * view.scale;
+  view.y = (rect.height - b.h * view.scale) / 2 - b.y * view.scale;
+  applyViewportTransform();
+}
+function zoom(
+  scale,
+  x = els.stage.clientWidth / 2,
+  y = els.stage.clientHeight / 2,
+) {
+  const next = Math.min(5, Math.max(0.015, scale));
+  view.x = x - ((x - view.x) * next) / view.scale;
+  view.y = y - ((y - view.y) * next) / view.scale;
+  view.scale = next;
   applyViewportTransform();
 }
 
@@ -628,6 +552,7 @@ function applyViewportTransform() {
 
 async function runCurrentLayout(shouldFit = false) {
   if (!engine) return;
+  const version = ++revision;
   const scenario = SCENARIOS[activeScenarioId];
   const opts = readControls();
 
@@ -647,7 +572,10 @@ async function runCurrentLayout(shouldFit = false) {
   }
 
   let scene;
-  if (currentModel.kind === "react-flow") {
+  if (activeScenarioId === "research" && !currentModel.customJson) {
+    editor = createResearchEditor(engine, currentModel, opts);
+    scene = editor.scene();
+  } else if (currentModel.kind === "react-flow") {
     scene = runReactFlowScenario(currentModel, opts);
   } else if (currentModel.kind === "elk-compat") {
     scene = await runElkScenario(currentModel);
@@ -655,11 +583,14 @@ async function runCurrentLayout(shouldFit = false) {
     scene = runNativeScenario(currentModel, opts);
   }
 
+  if (version !== revision) return;
   renderScene(scene, opts);
   if (shouldFit) fitViewport(scene);
 }
 
 async function selectScenario(id) {
+  if (!engine) return;
+  editor = null;
   activeScenarioId = id;
   selectedNodeId = null;
   streamCounter = 1;
@@ -667,20 +598,27 @@ async function selectScenario(id) {
   nativePrevLayout = undefined;
 
   const scenario = SCENARIOS[id];
-  applyControls(scenario.defaults);
+  applyControls(
+    id === "research" && matchMedia("(max-width:640px)").matches
+      ? { ...scenario.defaults, direction: "down" }
+      : scenario.defaults,
+  );
   currentModel = scenario.build(readControls());
 
   // Highlight active tab
   for (const btn of els.scenarioTabs.querySelectorAll(".tab-btn")) {
     btn.classList.toggle("active", btn.dataset.scenario === id);
+    btn.setAttribute("aria-pressed", String(btn.dataset.scenario === id));
   }
-
-  // Update banner
+  const ids = Object.keys(SCENARIOS),
+    index = String(ids.indexOf(id) + 1).padStart(2, "0");
+  $("folio").textContent =
+    "EXAMPLE " + index + " / " + String(ids.length).padStart(2, "0");
+  $("canvas-hint").textContent =
+    id === "research"
+      ? "Drag a step · Scroll to zoom"
+      : "Drag to pan · Scroll to zoom";
   els.bannerTitle.textContent = scenario.title;
-  els.bannerDesc.textContent = scenario.description;
-  els.bannerChips.innerHTML = scenario.features
-    .map((f) => `<span class="chip">${esc(f)}</span>`)
-    .join("");
 
   // Sync code snippet tab to match scenario's package
   const snippetKey =
@@ -695,9 +633,26 @@ async function selectScenario(id) {
   await runCurrentLayout(true);
 }
 
-function addStreamNode() {
+async function addStreamNode() {
   if (!currentModel) return;
   const n = streamCounter++;
+  if (editor) {
+    editor.append(n);
+    const scene = editor.scene();
+    renderScene(scene, readControls());
+    const b = boundsOf(scene),
+      w = els.stage.clientWidth,
+      h = els.stage.clientHeight;
+    if (
+      view.x + b.x * view.scale < 6 ||
+      view.y + b.y * view.scale < 6 ||
+      view.x + (b.x + b.w) * view.scale > w - 6 ||
+      view.y + (b.y + b.h) * view.scale > h - 6
+    )
+      fitViewport(scene);
+    syncJsonEditor();
+    return;
+  }
   if (currentModel.kind === "react-flow") {
     const leafNodes = currentModel.nodes.filter(
       (item) => !currentModel.nodes.some((c) => c.parentId === item.id),
@@ -710,10 +665,18 @@ function addStreamNode() {
       width: 146,
       height: 52,
       ...(parent?.parentId ? { parentId: parent.parentId } : {}),
-      data: { title: `Dynamic Tool #${n}`, subtitle: "live stream", accent: "#fb7185" },
+      data: {
+        title: `Dynamic Tool #${n}`,
+        subtitle: "live stream",
+        accent: "#fb7185",
+      },
     });
     if (parent) {
-      currentModel.edges.push({ id: `e_stream_${n}`, source: parent.id, target: newId });
+      currentModel.edges.push({
+        id: `e_stream_${n}`,
+        source: parent.id,
+        target: newId,
+      });
     }
   } else if (currentModel.kind === "elk-compat") {
     const newId = `svc_${n}`;
@@ -723,14 +686,25 @@ function addStreamNode() {
       height: 54,
       labels: [{ text: `Live Node #${n}`, width: 112, height: 18 }],
     };
-    const firstLeaf = currentModel.elkGraph.children.find((c) => !c.children?.length);
+    const firstLeaf = currentModel.elkGraph.children.find(
+      (c) => !c.children?.length,
+    );
     currentModel.streamedNodes = currentModel.streamedNodes ?? [];
     currentModel.streamedEdges = currentModel.streamedEdges ?? [];
     currentModel.streamedMeta = currentModel.streamedMeta ?? {};
-    currentModel.streamedNodes.push(newNode);
-    currentModel.streamedMeta[newId] = { subtitle: "streamed", accent: "#fb7185" };
+    (currentModel.customJson
+      ? currentModel.elkGraph.children
+      : currentModel.streamedNodes
+    ).push(newNode);
+    currentModel.streamedMeta[newId] = {
+      subtitle: "streamed",
+      accent: "#fb7185",
+    };
     if (firstLeaf) {
-      currentModel.streamedEdges.push({
+      const edges = currentModel.customJson
+        ? (currentModel.elkGraph.edges ??= [])
+        : currentModel.streamedEdges;
+      edges.push({
         id: `e_stream_${n}`,
         sources: [firstLeaf.id],
         targets: [newId],
@@ -740,31 +714,43 @@ function addStreamNode() {
     const idx = currentModel.graph.nodes.length;
     const parentIdx = Math.floor(Math.random() * idx);
     currentModel.graph.nodes.push({ id: 500 + n, width: 136, height: 48 });
-    currentModel.nodeMeta.push({ title: `Live Node #${n}`, subtitle: "streamed", accent: "#fb7185" });
-    currentModel.graph.edges.push({
-      id: currentModel.graph.edges.length,
-      sourceNode: parentIdx,
-      targetNode: idx,
+    currentModel.nodeMeta.push({
+      title: `Live Node #${n}`,
+      subtitle: "streamed",
+      accent: "#fb7185",
     });
+    if (idx)
+      currentModel.graph.edges.push({
+        id: currentModel.graph.edges.length,
+        sourceNode: parentIdx,
+        targetNode: idx,
+      });
   }
+  await runCurrentLayout(true);
   syncJsonEditor();
-  runCurrentLayout(false);
 }
 
 function exportSvg() {
   if (!lastRenderScene) return;
   const clone = els.svg.cloneNode(true);
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  const w = Math.ceil(lastRenderScene.width + 64);
-  const h = Math.ceil(lastRenderScene.height + 64);
+  const b = boundsOf(lastRenderScene);
+  const w = Math.ceil(b.w + 40),
+    h = Math.ceil(b.h + 40);
   clone.setAttribute("width", String(w));
   clone.setAttribute("height", String(h));
-  clone.setAttribute("viewBox", `-32 -32 ${w} ${h}`);
+  clone.setAttribute("viewBox", `${b.x - 20} ${b.y - 20} ${w} ${h}`);
+  clone
+    .querySelectorAll("[tabindex]")
+    .forEach((n) => n.removeAttribute("tabindex"));
   const root = clone.querySelector("#world-root");
   if (root) root.removeAttribute("transform");
-  const blob = new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n${clone.outerHTML}`], {
-    type: "image/svg+xml;charset=utf-8",
-  });
+  const blob = new Blob(
+    [`<?xml version="1.0" encoding="UTF-8"?>\n${clone.outerHTML}`],
+    {
+      type: "image/svg+xml;charset=utf-8",
+    },
+  );
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -785,7 +771,7 @@ function bindEvents() {
   els.scenarioTabs.innerHTML = Object.values(SCENARIOS)
     .map(
       (s) =>
-        `<button class="tab-btn" data-scenario="${s.id}">${esc(s.tabLabel)} <span class="tab-pkg">${esc(s.pkgBadge)}</span></button>`,
+        `<button class="tab-btn" data-scenario="${s.id}">${thumbnail(s.id)}<span>${esc(s.title)}</span></button>`,
     )
     .join("");
   for (const btn of els.scenarioTabs.querySelectorAll(".tab-btn")) {
@@ -806,6 +792,20 @@ function bindEvents() {
     });
   }
 
+  const dialog = $("settings");
+  $("open-settings").addEventListener("click", () => dialog.showModal());
+  $("close-settings").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (e) => {
+    const b = dialog.getBoundingClientRect();
+    if (
+      e.target === dialog &&
+      (e.clientX < b.left ||
+        e.clientX > b.right ||
+        e.clientY < b.top ||
+        e.clientY > b.bottom)
+    )
+      dialog.close();
+  });
   // Code tabs + copy
   for (const btn of document.querySelectorAll(".code-tab")) {
     btn.addEventListener("click", () => selectCodeTab(btn.dataset.code));
@@ -824,81 +824,110 @@ function bindEvents() {
   els.applyJsonBtn?.addEventListener("click", applyCustomJson);
   els.resetJsonBtn?.addEventListener("click", syncJsonEditor);
 
+  els.edgeStyle.addEventListener("change", () => {
+    if (lastRenderScene) renderScene(lastRenderScene, readControls());
+  });
   // Live controls
   for (const ctrl of [
     els.direction,
     els.algorithm,
-    els.edgeStyle,
     els.layering,
     els.placement,
     els.modelOrder,
   ]) {
-    ctrl.addEventListener("change", () => runCurrentLayout(false));
+    ctrl.addEventListener("change", () => runCurrentLayout(true));
   }
   for (const slider of [els.stability, els.padTop, els.aspect]) {
     slider.addEventListener("input", () => runCurrentLayout(false));
   }
 
   els.streamBtn.addEventListener("click", addStreamNode);
-  els.resetBtn.addEventListener("click", () => selectScenario(activeScenarioId));
+  els.resetBtn.addEventListener("click", () =>
+    selectScenario(activeScenarioId),
+  );
   els.exportBtn.addEventListener("click", exportSvg);
 
-  // Canvas pan & zoom
-  els.stage.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
-    isPanning = true;
+  // Capture on the outer SVG: its child nodes are replaced while editing.
+  els.svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || pointer || !lastRenderScene) return;
+    const id = e.target.closest("[data-node-id]")?.dataset.nodeId;
+    const n = lastRenderScene.nodes.find((n) => n.id === id);
+    pointer = {
+      pid: e.pointerId,
+      id,
+      n,
+      x: e.clientX,
+      y: e.clientY,
+      vx: view.x,
+      vy: view.y,
+      moved: false,
+    };
+    els.svg.setPointerCapture(e.pointerId);
+  });
+  els.svg.addEventListener("pointermove", (e) => {
+    if (pointer?.pid !== e.pointerId) return;
+    const dx = e.clientX - pointer.x,
+      dy = e.clientY - pointer.y;
+    if (!pointer.moved && Math.hypot(dx, dy) < 3) return;
+    pointer.moved = true;
     els.stage.classList.add("panning");
-    panStart = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
-  });
-  window.addEventListener("mousemove", (e) => {
-    if (!isPanning) return;
-    view.x = panStart.vx + (e.clientX - panStart.x);
-    view.y = panStart.vy + (e.clientY - panStart.y);
-    applyViewportTransform();
-  });
-  window.addEventListener("mouseup", () => {
-    if (!isPanning) return;
-    isPanning = false;
-    els.stage.classList.remove("panning");
-  });
-  els.stage.addEventListener("click", () => {
-    if (selectedNodeId && lastRenderScene) {
-      selectedNodeId = null;
-      renderScene(lastRenderScene, readControls());
+    if (editor && pointer.n) {
+      editor.move(
+        pointer.id,
+        pointer.n.x + dx / view.scale,
+        pointer.n.y + dy / view.scale,
+      );
+      renderScene(editor.scene(), readControls());
+    } else {
+      view.x = pointer.vx + dx;
+      view.y = pointer.vy + dy;
+      applyViewportTransform();
     }
   });
-  els.stage.addEventListener(
+  function endPointer(e) {
+    if (pointer?.pid !== e.pointerId) return;
+    if (!pointer.moved && e.type === "pointerup") {
+      selectedNodeId = pointer.id === selectedNodeId ? null : pointer.id;
+      renderScene(lastRenderScene, readControls());
+    }
+    pointer = null;
+    els.stage.classList.remove("panning");
+  }
+  els.svg.addEventListener("pointerup", endPointer);
+  els.svg.addEventListener("lostpointercapture", endPointer);
+  els.svg.addEventListener("pointercancel", endPointer);
+  els.svg.addEventListener("keydown", (e) => {
+    const n = e.target.closest("[data-node-id]");
+    if (n && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      selectedNodeId =
+        selectedNodeId === n.dataset.nodeId ? null : n.dataset.nodeId;
+      const id = n.dataset.nodeId;
+      renderScene(lastRenderScene, readControls());
+      els.svg.querySelector('[data-node-id="' + CSS.escape(id) + '"]')?.focus();
+    }
+  });
+  els.svg.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      const rect = els.stage.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextScale = Math.min(2.5, Math.max(0.18, view.scale * factor));
-      view.x = mx - ((mx - view.x) / view.scale) * nextScale;
-      view.y = my - ((my - view.y) / view.scale) * nextScale;
-      view.scale = nextScale;
-      applyViewportTransform();
+      const r = els.stage.getBoundingClientRect();
+      zoom(
+        view.scale * (e.deltaY < 0 ? 1.12 : 1 / 1.12),
+        e.clientX - r.left,
+        e.clientY - r.top,
+      );
     },
     { passive: false },
   );
-
-  $("btn-zoom-in").addEventListener("click", () => {
-    view.scale = Math.min(2.5, view.scale * 1.2);
-    applyViewportTransform();
-  });
-  $("btn-zoom-out").addEventListener("click", () => {
-    view.scale = Math.max(0.18, view.scale / 1.2);
-    applyViewportTransform();
-  });
-  $("btn-zoom-fit").addEventListener("click", () => {
+  $("btn-zoom-in").onclick = () => zoom(view.scale * 1.2);
+  $("btn-zoom-out").onclick = () => zoom(view.scale / 1.2);
+  $("btn-zoom-reset").onclick = () => zoom(1);
+  $("btn-zoom-fit").onclick = () =>
+    lastRenderScene && fitViewport(lastRenderScene);
+  new ResizeObserver(() => {
     if (lastRenderScene) fitViewport(lastRenderScene);
-  });
-  $("btn-zoom-reset").addEventListener("click", () => {
-    view.scale = 1;
-    applyViewportTransform();
-  });
+  }).observe(els.stage);
 }
 
 async function boot() {
@@ -906,7 +935,9 @@ async function boot() {
   const t0 = performance.now();
   const resp = await fetch("../packages/orthel/wasm/orthel.wasm");
   if (!resp.ok) {
-    throw new Error(`Failed to fetch orthel.wasm (HTTP ${resp.status}). Serve from repo root.`);
+    throw new Error(
+      `Failed to fetch orthel.wasm (HTTP ${resp.status}). Serve from repo root.`,
+    );
   }
   const wasmBytes = await resp.arrayBuffer();
   wasmBytesLen = wasmBytes.byteLength;
@@ -914,13 +945,14 @@ async function boot() {
   elkCompat = new ElkCompat(engine);
   const coldMs = performance.now() - t0;
 
-  els.wasmBadge.innerHTML = `WASM <strong>${(wasmBytesLen / 1024).toFixed(1)} KB</strong>`;
-  els.coldBadge.innerHTML = `Cold Init <strong>${coldMs.toFixed(1)} ms</strong>`;
-
-  await selectScenario("agent");
+  els.wasmBadge.textContent = (wasmBytesLen / 1024).toFixed(1) + " KiB";
+  els.coldBadge.textContent = coldMs.toFixed(1) + " ms";
+  await selectScenario("research");
+  els.streamBtn.disabled = false;
 }
 
 boot().catch((err) => {
-  els.bannerTitle.textContent = "Failed to initialize orthel.wasm";
-  els.bannerDesc.textContent = `${err.message} Run \`pnpm run playground\` from the repository root.`;
+  $("engine-error").hidden = false;
+  $("engine-error").textContent =
+    "Could not load the playground: " + err.message;
 });

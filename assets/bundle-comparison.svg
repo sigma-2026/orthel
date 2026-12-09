@@ -1,20 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 230" width="840" height="230" role="img" aria-label="Uncompressed Web Bundle Size Comparison: orthel vs elkjs vs openedges/elk-layout WASM">
-  <rect width="840" height="230" rx="12" fill="#0f172a"/>
-  <text x="28" y="38" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">Uncompressed Web Payload Comparison (Lower is Better)</text>
-  <text x="28" y="58" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Browser cold-start footprint for orthogonal port-aware layered layout engines</text>
-
-  <!-- Row 1: orthel -->
-  <text x="28" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">orthel (WASM)</text>
-  <rect x="240" y="86" width="13" height="22" rx="4" fill="#34d399"/>
-  <text x="262" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">~128 KiB raw (160 KiB budget)</text>
-
-  <!-- Row 2: elkjs -->
-  <text x="28" y="146" font-family="ui-monospace, monospace" font-size="13" fill="#cbd5e1">elkjs (GWT JS)</text>
-  <rect x="240" y="130" width="142" height="22" rx="4" fill="#f59e0b"/>
-  <text x="392" y="146" font-family="ui-monospace, monospace" font-size="13" fill="#fcd34d">~1.4 MB (EPL-2.0)</text>
-
-  <!-- Row 3: @openedges/elk-layout -->
-  <text x="28" y="190" font-family="ui-monospace, monospace" font-size="13" fill="#cbd5e1">@openedges/elk-layout</text>
-  <rect x="240" y="174" width="540" height="22" rx="4" fill="#ef4444"/>
-  <text x="252" y="190" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#ffffff">5.4 MB WASM (EPL-2.0 / GPL-3.0+)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 220" width="840" height="220" role="img" aria-label="Approximate raw web payload: orthel 151.15 KiB, elkjs 1.4 MB, openedges/elk-layout 5.4 MB">
+  <rect width="840" height="220" rx="12" fill="#f7f8f4"/>
+  <g font-family="system-ui,sans-serif" fill="#20382e"><text x="26" y="43" font-size="24" font-weight="620">Web bundle size</text><text x="812" y="40" text-anchor="end" font-size="13">Raw payload · approximate</text>
+    <g font-size="15"><text x="26" y="88">orthel</text><text x="26" y="136">elkjs</text><text x="26" y="184">@openedges/elk-layout</text></g>
+    <g fill="#cbd5ca"><rect x="228" y="76" width="450" height="13" rx="4"/><rect x="228" y="124" width="450" height="13" rx="4"/><rect x="228" y="172" width="450" height="13" rx="4"/></g>
+    <rect x="228" y="76" width="12.9" height="13" rx="4" fill="#385d42"/><rect x="228" y="124" width="116.7" height="13" rx="4" fill="#718574"/><rect x="228" y="172" width="450" height="13" rx="4" fill="#718574"/>
+    <g text-anchor="end" font-family="ui-monospace,monospace" font-size="14"><text x="812" y="88">151.15 KiB</text><text x="812" y="136">~1.4 MB</text><text x="812" y="184">~5.4 MB</text></g>
+  </g>
 </svg>

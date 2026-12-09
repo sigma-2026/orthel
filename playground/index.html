@@ -1,219 +1,223 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Orthel — Compact Orthogonal Layout Engine Showcase</title>
-  <link rel="stylesheet" href="./styles.css" />
-  <script type="importmap">
-    {
-      "imports": {
-        "orthel": "../packages/orthel/dist/index.js",
-        "@orthel/elk-compat": "../packages/elk-compat/dist/index.js",
-        "@orthel/react-flow": "../packages/react-flow/dist/index.js"
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Orthel · Playground</title>
+    <meta name="theme-color" content="#f7f8f4" />
+    <link rel="icon" href="./mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "orthel": "../packages/orthel/dist/index.js",
+          "@orthel/elk-compat": "../packages/elk-compat/dist/index.js",
+          "@orthel/react-flow": "../packages/react-flow/dist/index.js"
+        }
       }
-    }
-  </script>
-</head>
-<body>
-  <div class="app-shell">
-    <!-- Top Brand Bar -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark">O</div>
-        <span class="brand-title">Orthel</span>
-        <span class="brand-sub">Clean-Room Rust/WASM Orthogonal Layout Engine · Interactive Product Showcase</span>
-      </div>
-      <div class="topbar-badges">
-        <span class="pill green" id="wasm-badge">WASM <strong>loading...</strong></span>
-        <span class="pill" id="cold-badge">Cold Init <strong>—</strong></span>
-        <span class="pill">License <strong>MIT</strong></span>
+    </script>
+  </head>
+  <body>
+    <header class="mast">
+      <div class="wrap mast-inner">
+        <div class="identity">
+          <img src="./mark.svg" width="30" height="30" alt="" /><b>orthel</b
+          ><span class="slash">/</span> Playground
+        </div>
+        <nav class="project-links" aria-label="Project links">
+          <a href="https://sigma-2026.github.io/orthel-bench/">Bench</a>
+          <a href="https://github.com/sigma-2026/orthel">GitHub <span aria-hidden="true">↗</span></a>
+        </nav>
       </div>
     </header>
-
-    <!-- Business Scenario Tabs -->
-    <nav class="scenario-bar">
-      <div class="scenario-tabs" id="scenario-tabs"></div>
-      <div class="scenario-actions">
-        <button class="btn primary" id="btn-stream">+ Stream Node</button>
-        <button class="btn" id="btn-reset">Reset</button>
-        <button class="btn" id="btn-export">Export SVG</button>
+    <main class="wrap studio">
+      <div class="heading">
+        <div>
+          <p class="folio" id="folio">EXAMPLE 01 / 06</p>
+          <h1 id="banner-title">Research agent</h1>
+        </div>
+        <div class="actions">
+          <button class="btn action" id="btn-stream" disabled>
+            <span aria-hidden="true">＋</span> Add node
+          </button>
+          <button class="btn" id="open-settings" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3 6h7m4 0h3M3 14h2m4 0h8" />
+              <circle cx="12" cy="6" r="2" />
+              <circle cx="7" cy="14" r="2" /></svg
+            ><span>Settings</span>
+          </button>
+        </div>
       </div>
-    </nav>
-
-    <!-- Main Interactive Workspace -->
-    <div class="workspace">
-      <section class="canvas-stage" id="canvas-stage">
-        <svg id="viewport-svg"></svg>
-
-        <div class="scenario-banner">
-          <h2 id="banner-title">Loading Orthel WASM...</h2>
-          <p id="banner-desc">Initializing zero-dependency Rust/WASM layout engine.</p>
-          <div class="feature-chips" id="banner-chips"></div>
+      <section class="sheet" aria-label="Interactive graph">
+        <div class="canvas-stage" id="canvas-stage">
+          <svg
+            id="viewport-svg"
+            aria-label="Workflow diagram"
+            role="group"
+          ></svg>
+          <p id="engine-error" role="alert" hidden></p>
+          <output id="node-inspector" hidden></output>
         </div>
-
-        <div class="canvas-tools">
-          <button class="tool-btn" id="btn-zoom-out" title="Zoom Out">−</button>
-          <span class="zoom-label" id="zoom-label">100%</span>
-          <button class="tool-btn" id="btn-zoom-in" title="Zoom In">+</button>
-          <button class="tool-btn" id="btn-zoom-fit" title="Fit to View">Fit</button>
-          <button class="tool-btn" id="btn-zoom-reset" title="Reset Zoom">1:1</button>
-        </div>
-
-        <div class="hud">
-          <div class="hud-metric">
-            <span class="hud-label">Layout</span>
-            <span class="hud-value good" id="hud-layout">—</span>
-          </div>
-          <div class="hud-metric">
-            <span class="hud-label">Graph</span>
-            <span class="hud-value" id="hud-counts">—</span>
-          </div>
-          <div class="hud-metric">
-            <span class="hud-label">Crossings</span>
-            <span class="hud-value" id="hud-crossings">—</span>
-          </div>
-          <div class="hud-metric">
-            <span class="hud-label">Bends</span>
-            <span class="hud-value" id="hud-bends">—</span>
-          </div>
-          <div class="hud-metric">
-            <span class="hud-label">Mental-Map</span>
-            <span class="hud-value warn" id="hud-drift">—</span>
+        <div class="sheet-foot">
+          <span class="graph-count" id="hud-counts">Loading graph…</span
+          ><span id="canvas-hint" class="hint"></span>
+          <div class="view-tools" aria-label="Canvas zoom">
+            <button id="btn-zoom-out" aria-label="Zoom out">−</button
+            ><button
+              id="btn-zoom-reset"
+              title="Actual size"
+              aria-label="Zoom to actual size"
+            >
+              <span id="zoom-label">100%</span></button
+            ><button id="btn-zoom-in" aria-label="Zoom in">+</button>
+            <button
+              id="btn-zoom-fit"
+              aria-label="Fit graph to view"
+              title="Fit graph to view"
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M8 4H4v4m8-4h4v4M4 12v4h4m8-4v4h-4" />
+              </svg>
+            </button>
           </div>
         </div>
       </section>
+      <nav class="examples" aria-label="Examples">
+        <h2>Examples</h2>
+        <div id="scenario-tabs"></div>
+      </nav>
+    </main>
 
-      <!-- Right Inspector & Integration Sidebar -->
-      <aside class="sidebar">
-        <div class="sidebar-tabs">
-          <button class="sidebar-tab active" data-pane="pane-controls">Controls</button>
-          <button class="sidebar-tab" data-pane="pane-code">Code</button>
-          <button class="sidebar-tab" data-pane="pane-json">JSON</button>
-        </div>
-
-        <div class="sidebar-body">
-          <!-- Pane 1: Live Layout Controls -->
-          <div class="sidebar-pane active" id="pane-controls">
-            <div class="control-section">
-              <div class="section-title">Engine &amp; Routing</div>
-
-              <div class="field">
-                <label for="ctrl-direction">Flow Direction</label>
-                <select id="ctrl-direction">
-                  <option value="right">Right (Left → Right)</option>
-                  <option value="down">Down (Top → Bottom)</option>
-                  <option value="left">Left (Right → Left)</option>
-                  <option value="up">Up (Bottom → Top)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label for="ctrl-algorithm">Layout Algorithm</label>
-                <select id="ctrl-algorithm">
-                  <option value="layered">Layered (Orthogonal Sugiyama)</option>
-                  <option value="tree">Tree (Tidy Hierarchical)</option>
-                  <option value="force">Force (Fruchterman–Reingold)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label for="ctrl-edge-style">Edge Rendering</label>
-                <select id="ctrl-edge-style">
-                  <option value="rounded">Rounded Orthogonal (Q-Bezier)</option>
-                  <option value="sharp">Sharp 90° Orthogonal</option>
-                  <option value="spline">Smooth Spline (Catmull–Rom)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label for="ctrl-layering">Layering Strategy</label>
-                <select id="ctrl-layering">
-                  <option value="networkSimplex">Network Simplex (Min Span)</option>
-                  <option value="longestPath">Longest Path (Fast)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label for="ctrl-placement">Coordinate Placement</label>
-                <select id="ctrl-placement">
-                  <option value="balanced">Balanced (Brandes–Köpf)</option>
-                  <option value="compact">Compact (Centered)</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="control-section">
-              <div class="section-title">Advanced Business Controls</div>
-
-              <label class="toggle-row">
-                <span>Preserve Model Order</span>
-                <input type="checkbox" id="ctrl-model-order" />
-              </label>
-
-              <div class="field">
-                <div class="field-row">
-                  <label for="ctrl-pad-top">Group Header Padding Top</label>
-                  <span class="field-val" id="val-pad-top">44 px</span>
-                </div>
-                <input type="range" id="ctrl-pad-top" min="16" max="72" step="2" value="44" />
-              </div>
-
-              <div class="field">
-                <div class="field-row">
-                  <label for="ctrl-aspect">2D Pack Aspect Ratio</label>
-                  <span class="field-val" id="val-aspect">Off</span>
-                </div>
-                <input type="range" id="ctrl-aspect" min="0" max="3" step="0.2" value="0" />
-              </div>
-
-              <div class="field">
-                <div class="field-row">
-                  <label for="ctrl-stability">Mental-Map Stability</label>
-                  <span class="field-val" id="val-stability">0.85</span>
-                </div>
-                <input type="range" id="ctrl-stability" min="0" max="1" step="0.05" value="0.85" />
-              </div>
-            </div>
-
-            <div class="control-section">
-              <div class="section-title">Selected Node Inspector</div>
-              <div class="inspector-card" id="node-inspector">
-                Click any node on the canvas to inspect its placed coordinates, dimensions, and group.
-              </div>
-            </div>
+    <dialog id="settings" aria-labelledby="settings-title">
+      <div class="dialog-head">
+        <h2 id="settings-title">Workspace</h2>
+        <button class="close" id="close-settings" aria-label="Close settings">
+          ×
+        </button>
+      </div>
+      <div class="sidebar-tabs" aria-label="Workspace panels">
+        <button class="sidebar-tab active" data-pane="pane-controls">
+          Layout</button
+        ><button class="sidebar-tab" data-pane="pane-code">Code</button
+        ><button class="sidebar-tab" data-pane="pane-json">Graph JSON</button>
+      </div>
+      <div class="sidebar-body">
+        <section class="sidebar-pane active" id="pane-controls">
+          <label class="field"
+            >Direction<select id="ctrl-direction">
+              <option value="right">Left to right →</option>
+              <option value="down">Top to bottom ↓</option>
+              <option value="left">Right to left ←</option>
+              <option value="up">Bottom to top ↑</option>
+            </select></label
+          >
+          <label class="field"
+            >Algorithm<select id="ctrl-algorithm">
+              <option value="layered">Layered</option>
+              <option value="tree">Tree</option>
+              <option value="force">Force directed</option>
+            </select></label
+          >
+          <label class="field"
+            >Lines<select id="ctrl-edge-style">
+              <option value="rounded">Rounded</option>
+              <option value="sharp">Right angle</option>
+              <option value="spline">Spline</option>
+            </select></label
+          >
+          <details>
+            <summary>Advanced layout</summary>
+            <label class="field"
+              >Layering<select id="ctrl-layering">
+                <option value="networkSimplex">Network simplex</option>
+                <option value="longestPath">Longest path</option>
+              </select></label
+            >
+            <label class="field"
+              >Placement<select id="ctrl-placement">
+                <option value="balanced">Balanced</option>
+                <option value="compact">Compact</option>
+              </select></label
+            >
+            <label class="field"
+              >Preserve model order
+              <input type="checkbox" id="ctrl-model-order"
+            /></label>
+            <label class="range"
+              >Group header <output id="val-pad-top"></output
+              ><input
+                type="range"
+                id="ctrl-pad-top"
+                min="16"
+                max="72"
+                step="2"
+                value="44"
+            /></label>
+            <label class="range"
+              >Packing ratio <output id="val-aspect"></output
+              ><input
+                type="range"
+                id="ctrl-aspect"
+                min="0"
+                max="3"
+                step="0.2"
+                value="0"
+            /></label>
+            <label class="range"
+              >Stability <output id="val-stability"></output
+              ><input
+                type="range"
+                id="ctrl-stability"
+                min="0"
+                max="1"
+                step="0.05"
+                value="0.85"
+            /></label>
+          </details>
+          <details>
+            <summary>Measurements</summary>
+            <dl>
+              <dt>Layout time</dt>
+              <dd id="hud-layout">—</dd>
+              <dt>Crossings</dt>
+              <dd id="hud-crossings">—</dd>
+              <dt>Bends</dt>
+              <dd id="hud-bends">—</dd>
+              <dt>Mean displacement</dt>
+              <dd id="hud-drift">—</dd>
+              <dt>WASM size</dt>
+              <dd id="wasm-badge">—</dd>
+              <dt>Cold start</dt>
+              <dd id="cold-badge">—</dd>
+            </dl>
+          </details>
+          <div class="dialog-actions">
+            <button class="btn" id="btn-export">Export SVG ↓</button
+            ><button class="btn" id="btn-reset">Reset example</button>
           </div>
-
-          <!-- Pane 2: Copyable Integration Snippets -->
-          <div class="sidebar-pane" id="pane-code">
-            <div class="section-title">5-Minute Drop-In Integration</div>
-            <div class="code-tabs">
-              <button class="code-tab active" data-code="react-flow">react-flow</button>
-              <button class="code-tab" data-code="dagre-migrate">from dagre</button>
-              <button class="code-tab" data-code="elk-compat">elk-compat</button>
-              <button class="code-tab" data-code="native">native</button>
-            </div>
-            <div class="code-block-wrap">
-              <button class="copy-btn" id="btn-copy-code">Copy</button>
-              <pre class="code-block" id="code-block"></pre>
-            </div>
+        </section>
+        <section class="sidebar-pane" id="pane-code">
+          <div class="code-tabs">
+            <button class="code-tab" data-code="react-flow">React Flow</button
+            ><button class="code-tab" data-code="dagre-migrate">Dagre</button
+            ><button class="code-tab" data-code="elk-compat">ELK JSON</button
+            ><button class="code-tab" data-code="native">Native</button>
           </div>
-
-          <!-- Pane 3: Live JSON Editor (React Flow / ELK JSON) -->
-          <div class="sidebar-pane" id="pane-json">
-            <div class="section-title">Live Graph JSON (React Flow or ELK)</div>
-            <textarea class="json-editor" id="json-editor" spellcheck="false"></textarea>
-            <div class="json-status" id="json-status">Edit or paste a React Flow { nodes, edges } or ELK { children, edges } graph.</div>
-            <div class="btn-row">
-              <button class="btn primary" id="btn-apply-json">Apply JSON</button>
-              <button class="btn" id="btn-reset-json">Sync Current</button>
-            </div>
+          <pre class="code-block" id="code-block"></pre>
+          <button class="btn" id="btn-copy-code">Copy</button>
+        </section>
+        <section class="sidebar-pane" id="pane-json">
+          <label class="sr-only" for="json-editor">Graph JSON</label
+          ><textarea id="json-editor" spellcheck="false"></textarea>
+          <p id="json-status" role="status"></p>
+          <div class="dialog-actions">
+            <button class="btn action" id="btn-apply-json">Apply JSON</button
+            ><button class="btn" id="btn-reset-json">Reload graph</button>
           </div>
-        </div>
-      </aside>
-    </div>
-  </div>
-
-  <script type="module" src="./app.js"></script>
-</body>
+        </section>
+      </div>
+    </dialog>
+    <script type="module" src="./app.js"></script>
+  </body>
 </html>

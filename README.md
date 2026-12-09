@@ -4,7 +4,7 @@
 
 Orthogonal graph layout for workflow editors. Drag a node and routes stay attached to its measured handles. Append a branch to a flat workflow and existing steps keep their positions. Use the Rust core natively, or run it in a browser through a small WebAssembly module.
 
-![A workflow splitting into a planner and a tool runner, then rejoining](assets/hero-banner.svg)
+[![Research agent: a planner branches to three tools and rejoins at the answer](assets/hero-banner.svg)](https://sigma-2026.github.io/orthel/)
 
 | What the user does | API | What changes |
 |---|---|---|

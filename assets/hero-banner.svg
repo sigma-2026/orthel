@@ -1,82 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" role="img" aria-label="orthel — Clean-Room Compact Orthogonal Layered Layout Engine">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b1020"/>
-      <stop offset="100%" stop-color="#111a33"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#818cf8"/>
-    </linearGradient>
-    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1e293b" stroke-width="1"/>
-    </pattern>
-  </defs>
-
-  <rect width="960" height="320" rx="16" fill="url(#bg)"/>
-  <rect width="960" height="320" rx="16" fill="url(#grid)" opacity="0.55"/>
-
-  <!-- Left Title & Badges -->
-  <text x="48" y="88" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="44" font-weight="800" fill="#f8fafc" letter-spacing="-1">orthel</text>
-  <rect x="190" y="58" width="136" height="26" rx="13" fill="#0f2942" stroke="#38bdf8" stroke-width="1"/>
-  <text x="258" y="75" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12" font-weight="600" fill="#38bdf8">COMPACT WASM</text>
-
-  <text x="48" y="128" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="17" fill="#cbd5e1">Clean-room, MIT orthogonal layered</text>
-  <text x="48" y="152" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="17" fill="#cbd5e1">layout engine in Rust &amp; WebAssembly.</text>
-
-  <!-- Feature Pills -->
-  <g font-family="ui-monospace, SFMono-Regular, monospace" font-size="12" font-weight="600">
-    <rect x="48" y="182" width="144" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
-    <text x="120" y="200" text-anchor="middle" fill="#e2e8f0">100% Clean-Room</text>
-
-    <rect x="202" y="182" width="136" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
-    <text x="270" y="200" text-anchor="middle" fill="#38bdf8">Fixed Ports + 90°</text>
-
-    <rect x="48" y="220" width="174" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
-    <text x="135" y="238" text-anchor="middle" fill="#a5b4fc">Mental-Map Stability</text>
-
-    <rect x="232" y="220" width="146" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
-    <text x="305" y="238" text-anchor="middle" fill="#34d399">MIT</text>
-  </g>
-
-  <!-- Right Orthogonal Layered Graph Illustration -->
-  <g transform="translate(460, 42)">
-    <!-- Group container -->
-    <rect x="150" y="24" width="166" height="190" rx="10" fill="#1e293b" fill-opacity="0.35" stroke="#475569" stroke-dasharray="5 4"/>
-    <text x="162" y="42" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">AGENT_PIPELINE</text>
-
-    <!-- Orthogonal Edges -->
-    <path d="M 112 118 H 136 V 82 H 168" fill="none" stroke="url(#accent)" stroke-width="2.5" stroke-linejoin="round"/>
-    <path d="M 112 132 H 136 V 170 H 168" fill="none" stroke="url(#accent)" stroke-width="2.5" stroke-linejoin="round"/>
-    <path d="M 298 82 H 332 V 118 H 360" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linejoin="round"/>
-    <path d="M 298 170 H 332 V 132 H 360" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linejoin="round"/>
-
-    <!-- Node 0: Trigger -->
-    <rect x="8" y="96" width="104" height="54" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
-    <text x="60" y="120" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Trigger</text>
-    <text x="60" y="137" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">layer 0</text>
-    <circle cx="112" cy="118" r="3.5" fill="#38bdf8"/>
-    <circle cx="112" cy="132" r="3.5" fill="#38bdf8"/>
-
-    <!-- Node 1: Planner -->
-    <rect x="168" y="56" width="130" height="52" rx="8" fill="#0f172a" stroke="#818cf8" stroke-width="1.5"/>
-    <text x="233" y="80" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Planner LLM</text>
-    <text x="233" y="96" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">fixed ports</text>
-    <circle cx="168" cy="82" r="3.5" fill="#818cf8"/>
-    <circle cx="298" cy="82" r="3.5" fill="#34d399"/>
-
-    <!-- Node 2: Tool Call -->
-    <rect x="168" y="144" width="130" height="52" rx="8" fill="#0f172a" stroke="#818cf8" stroke-width="1.5"/>
-    <text x="233" y="168" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Tool Runner</text>
-    <text x="233" y="184" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">zero overlap</text>
-    <circle cx="168" cy="170" r="3.5" fill="#818cf8"/>
-    <circle cx="298" cy="170" r="3.5" fill="#34d399"/>
-
-    <!-- Node 3: Output -->
-    <rect x="360" y="96" width="100" height="54" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
-    <text x="410" y="120" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Response</text>
-    <text x="410" y="137" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">layer 2</text>
-    <circle cx="360" cy="118" r="3.5" fill="#34d399"/>
-    <circle cx="360" cy="132" r="3.5" fill="#34d399"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -2 842 298" width="960" height="340" role="img" aria-label="Research agent: a planner branches to three tools and rejoins at the answer.">
+<rect x="-12" y="-2" width="842" height="298" fill="#f7f9f3" rx="12"/>
+<g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif">
+<path d="M 173 147 L 227 147" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 382 130.50 L 399 130.50 Q 409 130.50 409 120.50 L 409 61 Q 409 51 419 51 L 436 51" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 382 147 L 436 147" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 382 163.50 L 399 163.50 Q 409 163.50 409 173.50 L 409 233 Q 409 243 419 243 L 436 243" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 591 51 L 608 51 Q 618 51 618 61 L 618 120.50 Q 618 130.50 628 130.50 L 645 130.50" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 591 147 L 645 147" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 591 243 L 608 243 Q 618 243 618 233 L 618 173.50 Q 618 163.50 628 163.50 L 645 163.50" stroke="#657e6b" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<g>
+<title>Question</title>
+<rect x="18" y="114" width="155" height="66" rx="9" fill="#264738" stroke="#264738" stroke-width="1.35"/>
+<text x="31" y="139" fill="#c6d9c5" font-size="11">Input</text>
+<path d="M3 8h11m-4-4 4 4-4 4" transform="translate(146 124) scale(.85)" fill="none" stroke="#c6d9c5" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="31" y="163.34" text-anchor="start" font-size="19" font-weight="620" fill="#ffffff">Question</text>
+</g>
+<g>
+<title>Plan</title>
+<rect x="227" y="114" width="155" height="66" rx="9" fill="#def3a7" stroke="#96b96d" stroke-width="1.35"/>
+<text x="240" y="139" fill="#4e6455" font-size="11">Agent</text>
+<path d="m8 1 1.7 5.2L15 8l-5.3 1.8L8 15l-1.7-5.2L1 8l5.3-1.8z" transform="translate(355 124) scale(.85)" fill="none" stroke="#4e6455" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="240" y="163.34" text-anchor="start" font-size="19" font-weight="620" fill="#20382e">Plan</text>
+</g>
+<g>
+<title>Search web</title>
+<rect x="436" y="18" width="155" height="66" rx="9" fill="#ffffff" stroke="#a6b9a8" stroke-width="1.35"/>
+<text x="449" y="43" fill="#4e6455" font-size="11">Tool</text>
+<path d="m6 4-4 4 4 4m4-8 4 4-4 4" transform="translate(564 28) scale(.85)" fill="none" stroke="#4e6455" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="449" y="67.34" text-anchor="start" font-size="19" font-weight="620" fill="#20382e">Search web</text>
+</g>
+<g>
+<title>Read files</title>
+<rect x="436" y="114" width="155" height="66" rx="9" fill="#ffffff" stroke="#a6b9a8" stroke-width="1.35"/>
+<text x="449" y="139" fill="#4e6455" font-size="11">Tool</text>
+<path d="m6 4-4 4 4 4m4-8 4 4-4 4" transform="translate(564 124) scale(.85)" fill="none" stroke="#4e6455" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="449" y="163.34" text-anchor="start" font-size="19" font-weight="620" fill="#20382e">Read files</text>
+</g>
+<g>
+<title>Calculate</title>
+<rect x="436" y="210" width="155" height="66" rx="9" fill="#ffffff" stroke="#a6b9a8" stroke-width="1.35"/>
+<text x="449" y="235" fill="#4e6455" font-size="11">Tool</text>
+<path d="m6 4-4 4 4 4m4-8 4 4-4 4" transform="translate(564 220) scale(.85)" fill="none" stroke="#4e6455" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="449" y="259.34" text-anchor="start" font-size="19" font-weight="620" fill="#20382e">Calculate</text>
+</g>
+<g>
+<title>Answer</title>
+<rect x="645" y="114" width="155" height="66" rx="9" fill="#264738" stroke="#264738" stroke-width="1.35"/>
+<text x="658" y="139" fill="#c6d9c5" font-size="11">Output</text>
+<path d="m3 8 3.4 3.4L14 4" transform="translate(773 124) scale(.85)" fill="none" stroke="#c6d9c5" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="658" y="163.34" text-anchor="start" font-size="19" font-weight="620" fill="#ffffff">Answer</text>
+</g>
+<circle cx="173" cy="147" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="382" cy="130.5" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="382" cy="147" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="382" cy="163.5" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="227" cy="147" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="591" cy="51" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="436" cy="51" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="591" cy="147" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="436" cy="147" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="591" cy="243" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="436" cy="243" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="645" cy="130.5" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="645" cy="147" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+<circle cx="645" cy="163.5" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>
+</g>
 </svg>
