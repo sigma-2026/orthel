@@ -103,13 +103,32 @@ fn assert_layout_invariants(graph: &Graph, res: &LayoutResult, opts: &LayoutOpti
                 seg[1]
             );
 
-            // Assert segment never cuts through the open interior of an unrelated node.
+            // Assert segment never cuts through the open interior of ANY node
+            // (including src/tgt unless the anchor itself is a FixedPosition interior port).
             let min_x = seg[0].x.min(seg[1].x);
             let max_x = seg[0].x.max(seg[1].x);
             let min_y = seg[0].y.min(seg[1].y);
             let max_y = seg[0].y.max(seg[1].y);
+            let p0 = edge.points[0];
+            let p_last = edge.points[edge.points.len() - 1];
             for (nidx, node) in res.nodes.iter().enumerate() {
-                if nidx == src_idx || nidx == tgt_idx || node.width <= 1.0 || node.height <= 1.0 {
+                if node.width <= 1.0 || node.height <= 1.0 {
+                    continue;
+                }
+                if nidx == src_idx
+                    && p0.x > node.x + 0.5
+                    && p0.x < node.x + node.width - 0.5
+                    && p0.y > node.y + 0.5
+                    && p0.y < node.y + node.height - 0.5
+                {
+                    continue;
+                }
+                if nidx == tgt_idx
+                    && p_last.x > node.x + 0.5
+                    && p_last.x < node.x + node.width - 0.5
+                    && p_last.y > node.y + 0.5
+                    && p_last.y < node.y + node.height - 0.5
+                {
                     continue;
                 }
                 let cuts_interior = max_x > node.x + 0.5
@@ -118,7 +137,7 @@ fn assert_layout_invariants(graph: &Graph, res: &LayoutResult, opts: &LayoutOpti
                     && min_y < node.y + node.height - 0.5;
                 assert!(
                     !cuts_interior,
-                    "edge {} (src={}, tgt={}) cut through unrelated node {} ({:?}): seg {:?} -> {:?}",
+                    "edge {} (src={}, tgt={}) cut through node {} ({:?}): seg {:?} -> {:?}",
                     edge.id, src_idx, tgt_idx, node.id, node, seg[0], seg[1]
                 );
             }
@@ -249,6 +268,7 @@ fn generate_random_graph(rng: &mut Rng, node_count: usize, edge_count: usize) ->
             target_port: tp,
             label_width: lw,
             label_height: lh,
+            label_placement: orthel_core::LabelPlacement::Center,
         });
     }
 
@@ -304,6 +324,13 @@ fn property_suite_120_diverse_graphs_across_all_directions() {
             edge_spacing: rng.range_f32(4.0, 16.0),
             padding: rng.range_f32(0.0, 32.0),
             group_padding: rng.range_f32(4.0, 24.0),
+            group_padding_top: if case % 4 == 0 {
+                rng.range_f32(16.0, 48.0)
+            } else {
+                0.0
+            },
+            aspect_ratio: if case % 6 == 0 { 1.6 } else { 0.0 },
+            preserve_model_order: case % 9 == 0,
             stability_weight: rng.range_f32(0.0, 1.0),
             crossing_sweeps: (1 + rng.range_usize(8)) as u32,
             placement_strategy: if case % 5 == 0 {
@@ -429,5 +456,119 @@ fn force_and_tree_fuzz_zero_overlaps_across_80_random_graphs() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn all_16_port_side_combinations_never_pierce_self_nodes() {
+    let sides = [
+        PortSide::North,
+        PortSide::East,
+        PortSide::South,
+        PortSide::West,
+    ];
+    for dir in [
+        Direction::Right,
+        Direction::Down,
+        Direction::Left,
+        Direction::Up,
+    ] {
+        for &s_side in &sides {
+            for &t_side in &sides {
+                let mut n0 = Node::new(0, 140.0, 64.0);
+                let mut n1 = Node::new(1, 140.0, 64.0);
+                n0.port_constraint = PortConstraint::FixedSide;
+                n1.port_constraint = PortConstraint::FixedSide;
+                let graph = Graph {
+                    nodes: vec![n0, n1],
+                    ports: vec![Port::new(0, 0, s_side, 0), Port::new(1, 1, t_side, 0)],
+                    edges: vec![Edge {
+                        id: 0,
+                        source_node: 0,
+                        source_port: Some(0),
+                        target_node: 1,
+                        target_port: Some(1),
+                        label_width: 0.0,
+                        label_height: 0.0,
+                        label_placement: orthel_core::LabelPlacement::Center,
+                    }],
+                    groups: vec![],
+                    previous_layout: None,
+                };
+                let opts = LayoutOptions {
+                    direction: dir,
+                    ..LayoutOptions::default()
+                };
+                let res = layout(&graph, &opts).expect("port combo layout");
+                assert_layout_invariants(&graph, &res, &opts);
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_layout_with_stability_weight_is_idempotent() {
+    let mut graph = Graph {
+        nodes: (0..8).map(|i| Node::new(i, 110.0, 44.0)).collect(),
+        ports: vec![],
+        edges: vec![
+            Edge::new(0, 0, 1),
+            Edge::new(1, 0, 2),
+            Edge::new(2, 1, 3),
+            Edge::new(3, 1, 4),
+            Edge::new(4, 2, 5),
+            Edge::new(5, 3, 6),
+            Edge::new(6, 4, 6),
+            Edge::new(7, 5, 7),
+            Edge::new(8, 6, 7),
+        ],
+        groups: vec![],
+        previous_layout: None,
+    };
+    let opts = LayoutOptions {
+        stability_weight: 0.65,
+        ..LayoutOptions::default()
+    };
+    let first = layout(&graph, &opts).expect("first layout");
+    graph.previous_layout = Some(PreviousLayout {
+        nodes: first
+            .nodes
+            .iter()
+            .map(|n| PreviousNodePos {
+                node_id: n.id,
+                x: n.x,
+                y: n.y,
+                layer: n.layer,
+                order: n.order,
+            })
+            .collect(),
+    });
+    let second = layout(&graph, &opts).expect("second layout");
+    assert!((first.width - second.width).abs() < 1e-2);
+    assert!((first.height - second.height).abs() < 1e-2);
+    for (a, b) in first.nodes.iter().zip(second.nodes.iter()) {
+        assert!((a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2);
+    }
+}
+
+#[test]
+fn multi_component_preserves_unique_layer_order() {
+    let graph = Graph {
+        nodes: (0..6).map(|i| Node::new(i, 100.0, 40.0)).collect(),
+        ports: vec![],
+        edges: vec![Edge::new(0, 0, 1), Edge::new(1, 2, 3), Edge::new(2, 4, 5)],
+        groups: vec![],
+        previous_layout: None,
+    };
+    let res = layout(&graph, &LayoutOptions::default()).expect("multi-component");
+    let mut seen = std::collections::HashSet::new();
+    for n in &res.nodes {
+        assert!(
+            seen.insert((n.layer, n.order)),
+            "duplicate (layer, order) = ({}, {}) for node {}",
+            n.layer,
+            n.order,
+            n.id
+        );
     }
 }

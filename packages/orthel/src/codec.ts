@@ -1,3 +1,4 @@
+import { selectAutoAlgorithm } from "./auto.js";
 import { OrthelError } from "./errors.js";
 import {
   DIRECTION_TO_U32,
@@ -5,8 +6,12 @@ import {
   FLAG_ALGO_TREE,
   FLAG_COMPACT_PLACEMENT,
   FLAG_HAS_EDGE_LABELS,
+  FLAG_HAS_EDGE_LABEL_PLACEMENTS,
+  FLAG_HAS_EXT_OPTIONS,
   FLAG_HAS_GROUPS,
   FLAG_LONGEST_PATH_LAYERING,
+  FLAG_PRESERVE_MODEL_ORDER,
+  LABEL_PLACEMENT_TO_U32,
   NONE_U32,
   OTHL_MAGIC,
   OTHL_VERSION,
@@ -14,6 +19,8 @@ import {
   PORT_SIDE_TO_U32,
   REQ_EDGE_BYTES,
   REQ_EDGE_LABEL_BYTES,
+  REQ_EDGE_LABEL_PLACEMENT_BYTES,
+  REQ_EXT_OPTIONS_BYTES,
   REQ_GROUP_BYTES,
   REQ_HEADER_BYTES,
   REQ_NODE_BYTES,
@@ -30,6 +37,7 @@ import {
   RESP_POINT_BYTES,
   RESP_PORT_BYTES,
   U32_TO_DIRECTION,
+  U32_TO_LABEL_PLACEMENT,
   U32_TO_PORT_CONSTRAINT,
   U32_TO_PORT_SIDE,
 } from "./protocol.js";
@@ -119,7 +127,12 @@ export function encodeRequest(graph: OrthelGraph, options: OrthelOptions = {}): 
   const prevNodes = graph.previousLayout?.nodes ?? [];
   const groups = graph.groups ?? [];
   const hasGroups = groups.length > 0;
-  const hasEdgeLabels = graph.edges.some((e) => (e.labelWidth ?? 0) > 0 || (e.labelHeight ?? 0) > 0);
+  const hasEdgeLabels = graph.edges.some((e) => (e.labelWidth ?? 0) !== 0 || (e.labelHeight ?? 0) !== 0);
+  const groupPaddingTop = options.groupPaddingTop ?? DEFAULT_OPTIONS.groupPaddingTop;
+  const aspectRatio = options.aspectRatio ?? DEFAULT_OPTIONS.aspectRatio;
+  const preserveModelOrder = options.preserveModelOrder ?? DEFAULT_OPTIONS.preserveModelOrder;
+  const hasExtOptions = groupPaddingTop !== 0 || aspectRatio !== 0;
+  const hasLabelPlacements = graph.edges.some((e) => (e.labelPlacement ?? "center") !== "center");
 
   const byteLength =
     REQ_HEADER_BYTES +
@@ -129,7 +142,9 @@ export function encodeRequest(graph: OrthelGraph, options: OrthelOptions = {}): 
     graph.edges.length * REQ_EDGE_BYTES +
     prevNodes.length * REQ_PREV_NODE_BYTES +
     (hasGroups ? 4 + groups.length * REQ_GROUP_BYTES : 0) +
-    (hasEdgeLabels ? graph.edges.length * REQ_EDGE_LABEL_BYTES : 0);
+    (hasEdgeLabels ? graph.edges.length * REQ_EDGE_LABEL_BYTES : 0) +
+    (hasExtOptions ? REQ_EXT_OPTIONS_BYTES : 0) +
+    (hasLabelPlacements ? graph.edges.length * REQ_EDGE_LABEL_PLACEMENT_BYTES : 0);
 
   const w = new BinaryWriter(byteLength);
 
@@ -142,7 +157,12 @@ export function encodeRequest(graph: OrthelGraph, options: OrthelOptions = {}): 
   w.u32(prevNodes.length);
 
   // Options (36 bytes)
-  w.u32(DIRECTION_TO_U32[options.direction ?? DEFAULT_OPTIONS.direction]);
+  const dirKey = options.direction ?? DEFAULT_OPTIONS.direction;
+  const dirCode = DIRECTION_TO_U32[dirKey];
+  if (dirCode === undefined) {
+    throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid direction '${String(dirKey)}'`);
+  }
+  w.u32(dirCode);
   w.f32(options.nodeSpacing ?? DEFAULT_OPTIONS.nodeSpacing);
   w.f32(options.layerSpacing ?? DEFAULT_OPTIONS.layerSpacing);
   w.f32(options.edgeSpacing ?? DEFAULT_OPTIONS.edgeSpacing);
@@ -157,35 +177,89 @@ export function encodeRequest(graph: OrthelGraph, options: OrthelOptions = {}): 
   if ((options.layeringStrategy ?? DEFAULT_OPTIONS.layeringStrategy) === "longestPath") {
     flags |= FLAG_LONGEST_PATH_LAYERING;
   }
-  const algo = options.algorithm ?? DEFAULT_OPTIONS.algorithm;
+  const rawAlgo = options.algorithm ?? DEFAULT_OPTIONS.algorithm;
+  const algo = rawAlgo === "auto" ? selectAutoAlgorithm(graph) : rawAlgo;
   if (algo === "tree") flags |= FLAG_ALGO_TREE;
   else if (algo === "force") flags |= FLAG_ALGO_FORCE;
   if (hasGroups) flags |= FLAG_HAS_GROUPS;
   if (hasEdgeLabels) flags |= FLAG_HAS_EDGE_LABELS;
+  if (hasExtOptions) flags |= FLAG_HAS_EXT_OPTIONS;
+  if (preserveModelOrder) flags |= FLAG_PRESERVE_MODEL_ORDER;
+  if (hasLabelPlacements) flags |= FLAG_HAS_EDGE_LABEL_PLACEMENTS;
   w.u32(flags);
 
   // Nodes (24 bytes each)
   for (const node of graph.nodes) {
+    const pcKey = node.portConstraint ?? "fixedOrder";
+    const pcCode = PORT_CONSTRAINT_TO_U32[pcKey];
+    if (pcCode === undefined) {
+      throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid portConstraint '${String(pcKey)}'`);
+    }
     w.u32(node.id);
     w.f32(node.width);
     w.f32(node.height);
     w.u32(node.groupId ?? NONE_U32);
-    w.u32(PORT_CONSTRAINT_TO_U32[node.portConstraint ?? "fixedOrder"]);
+    w.u32(pcCode);
     w.u32(node.layerHint ?? NONE_U32);
   }
 
   // Ports (24 bytes each)
-  for (const port of ports) {
+  const nodeCount = graph.nodes.length;
+  for (let i = 0; i < ports.length; i++) {
+    const port = ports[i]!;
+    if (!Number.isInteger(port.nodeIndex) || port.nodeIndex < 0 || port.nodeIndex >= nodeCount) {
+      throw new OrthelError(
+        "LAYOUT_VALIDATION_ERROR",
+        `orthel: port[${i}] (id=${String(port.id)}) has invalid nodeIndex ${String(port.nodeIndex)} (expected integer in 0..${nodeCount - 1})`,
+      );
+    }
+    const sideKey = port.side ?? "auto";
+    const sideCode = PORT_SIDE_TO_U32[sideKey];
+    if (sideCode === undefined) {
+      throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid port side '${String(sideKey)}'`);
+    }
     w.u32(port.id);
     w.u32(port.nodeIndex);
-    w.u32(PORT_SIDE_TO_U32[port.side ?? "auto"]);
+    w.u32(sideCode);
     w.u32(port.order ?? 0);
     w.f32(port.offsetX ?? 0);
     w.f32(port.offsetY ?? 0);
   }
 
   // Edges (20 bytes each)
-  for (const edge of graph.edges) {
+  const portCount = ports.length;
+  for (let i = 0; i < graph.edges.length; i++) {
+    const edge = graph.edges[i]!;
+    if (!Number.isInteger(edge.sourceNode) || edge.sourceNode < 0 || edge.sourceNode >= nodeCount) {
+      throw new OrthelError(
+        "LAYOUT_VALIDATION_ERROR",
+        `orthel: edge[${i}] (id=${String(edge.id)}) has invalid sourceNode ${String(edge.sourceNode)} (expected node array index in 0..${nodeCount - 1}, not node.id)`,
+      );
+    }
+    if (!Number.isInteger(edge.targetNode) || edge.targetNode < 0 || edge.targetNode >= nodeCount) {
+      throw new OrthelError(
+        "LAYOUT_VALIDATION_ERROR",
+        `orthel: edge[${i}] (id=${String(edge.id)}) has invalid targetNode ${String(edge.targetNode)} (expected node array index in 0..${nodeCount - 1}, not node.id)`,
+      );
+    }
+    if (
+      edge.sourcePort !== undefined &&
+      (!Number.isInteger(edge.sourcePort) || edge.sourcePort < 0 || edge.sourcePort >= portCount)
+    ) {
+      throw new OrthelError(
+        "LAYOUT_VALIDATION_ERROR",
+        `orthel: edge[${i}] (id=${String(edge.id)}) has invalid sourcePort ${String(edge.sourcePort)} (expected 0..${portCount - 1})`,
+      );
+    }
+    if (
+      edge.targetPort !== undefined &&
+      (!Number.isInteger(edge.targetPort) || edge.targetPort < 0 || edge.targetPort >= portCount)
+    ) {
+      throw new OrthelError(
+        "LAYOUT_VALIDATION_ERROR",
+        `orthel: edge[${i}] (id=${String(edge.id)}) has invalid targetPort ${String(edge.targetPort)} (expected 0..${portCount - 1})`,
+      );
+    }
     w.u32(edge.id);
     w.u32(edge.sourceNode);
     w.u32(edge.sourcePort ?? NONE_U32);
@@ -216,6 +290,22 @@ export function encodeRequest(graph: OrthelGraph, options: OrthelOptions = {}): 
     for (const edge of graph.edges) {
       w.f32(edge.labelWidth ?? 0);
       w.f32(edge.labelHeight ?? 0);
+    }
+  }
+
+  if (hasExtOptions) {
+    w.f32(groupPaddingTop);
+    w.f32(aspectRatio);
+  }
+
+  if (hasLabelPlacements) {
+    for (const edge of graph.edges) {
+      const lpKey = edge.labelPlacement ?? "center";
+      const lpCode = LABEL_PLACEMENT_TO_U32[lpKey];
+      if (lpCode === undefined) {
+        throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid labelPlacement '${String(lpKey)}'`);
+      }
+      w.u32(lpCode);
     }
   }
 
@@ -271,6 +361,9 @@ export function decodeRequest(bytes: Uint8Array): {
     edgeSpacing,
     padding,
     groupPadding,
+    groupPaddingTop: 0,
+    aspectRatio: 0,
+    preserveModelOrder: (flags & FLAG_PRESERVE_MODEL_ORDER) !== 0,
     stabilityWeight,
     crossingSweeps,
     placementStrategy: (flags & FLAG_COMPACT_PLACEMENT) !== 0 ? "compact" : "balanced",
@@ -291,13 +384,17 @@ export function decodeRequest(bytes: Uint8Array): {
     const height = r.f32();
     const groupRaw = r.u32();
     const pcCode = r.u32();
+    const portConstraint = U32_TO_PORT_CONSTRAINT[pcCode];
+    if (!portConstraint) {
+      throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid portConstraint code ${pcCode}`);
+    }
     const layerRaw = r.u32();
     nodes[i] = {
       id,
       width,
       height,
       ...(groupRaw !== NONE_U32 ? { groupId: groupRaw } : {}),
-      portConstraint: U32_TO_PORT_CONSTRAINT[pcCode] ?? "fixedOrder",
+      portConstraint,
       ...(layerRaw !== NONE_U32 ? { layerHint: layerRaw } : {}),
     };
   }
@@ -308,13 +405,17 @@ export function decodeRequest(bytes: Uint8Array): {
     const id = r.u32();
     const nodeIndex = r.u32();
     const sideCode = r.u32();
+    const side = U32_TO_PORT_SIDE[sideCode];
+    if (!side) {
+      throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid port side code ${sideCode}`);
+    }
     const order = r.u32();
     const offsetX = r.f32();
     const offsetY = r.f32();
     ports[i] = {
       id,
       nodeIndex,
-      side: U32_TO_PORT_SIDE[sideCode] ?? "auto",
+      side,
       order,
       offsetX,
       offsetY,
@@ -377,6 +478,26 @@ export function decodeRequest(bytes: Uint8Array): {
       if (lw > 0 || lh > 0) {
         edges[i]!.labelWidth = lw;
         edges[i]!.labelHeight = lh;
+      }
+    }
+  }
+
+  if ((flags & FLAG_HAS_EXT_OPTIONS) !== 0) {
+    r.ensureBytes(REQ_EXT_OPTIONS_BYTES);
+    options.groupPaddingTop = r.f32();
+    options.aspectRatio = r.f32();
+  }
+
+  if ((flags & FLAG_HAS_EDGE_LABEL_PLACEMENTS) !== 0) {
+    r.ensureBytes(edgeCount * REQ_EDGE_LABEL_PLACEMENT_BYTES);
+    for (let i = 0; i < edgeCount; i++) {
+      const lpCode = r.u32();
+      const lp = U32_TO_LABEL_PLACEMENT[lpCode];
+      if (!lp) {
+        throw new OrthelError("ABI_DECODE_ERROR", `orthel: invalid labelPlacement code ${lpCode}`);
+      }
+      if (lp !== "center") {
+        edges[i]!.labelPlacement = lp;
       }
     }
   }
@@ -446,10 +567,14 @@ export function decodeResponse(bytes: Uint8Array): OrthelResult {
     const id = r.u32();
     const nodeIndex = r.u32();
     const sideCode = r.u32();
+    const side = U32_TO_PORT_SIDE[sideCode];
+    if (!side) {
+      throw new OrthelError("INVALID_RESPONSE", `orthel: invalid port side code ${sideCode}`);
+    }
     ports[i] = {
       id,
       nodeIndex,
-      side: U32_TO_PORT_SIDE[sideCode] ?? "auto",
+      side,
       x: r.f32(),
       y: r.f32(),
     };

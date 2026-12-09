@@ -52,25 +52,25 @@ impl WasmSegregatedAlloc {
     }
 
     /// Map `(size, align)` to `(bin_index, block_bytes)` where `block_bytes` is a power of two >= 16.
+    /// Rejects allocations > 512 MiB or alignments > 1 MiB to guarantee overflow-free 32-bit math.
     #[inline(never)]
-    fn bin_for(layout: Layout) -> (usize, usize) {
+    fn bin_for(layout: Layout) -> Option<(usize, usize)> {
+        if layout.size() > (1 << 29) || layout.align() > (1 << 20) {
+            return None;
+        }
         let align = layout.align().max(MIN_ALIGN);
         let extra = if align > MIN_ALIGN {
             align + core::mem::size_of::<usize>()
         } else {
             0
         };
-        let raw = layout
-            .size()
-            .max(1)
-            .saturating_add(extra)
-            .max(1 << MIN_BIN_SHIFT);
-        let block_size = raw.next_power_of_two();
+        let raw = (layout.size().max(1) + extra).max(1 << MIN_BIN_SHIFT);
+        let block_size = raw.checked_next_power_of_two()?;
         let bin = (block_size.trailing_zeros() - MIN_BIN_SHIFT) as usize;
-        (bin, block_size)
+        Some((bin, block_size))
     }
 
-    #[inline]
+    #[inline(never)]
     unsafe fn alloc_raw(&self, bin: usize, block_size: usize) -> *mut u8 {
         let st = &mut *self.state.get();
 
@@ -97,17 +97,23 @@ impl WasmSegregatedAlloc {
             return ptr::null_mut();
         }
 
-        let base = prev_pages * PAGE_SIZE;
-        if st.bump_end == base && st.bump_ptr != 0 {
-            let cur = Self::align_up(st.bump_ptr, MIN_ALIGN);
-            st.bump_end = base + needed_pages * PAGE_SIZE;
-            st.bump_ptr = cur + block_size;
-            return cur as *mut u8;
+        let Some(base) = prev_pages.checked_mul(PAGE_SIZE) else {
+            return ptr::null_mut();
+        };
+        let Some(new_end) = base.checked_add(needed_pages * PAGE_SIZE) else {
+            return ptr::null_mut();
+        };
+        let cur = if st.bump_end == base && st.bump_ptr != 0 {
+            Self::align_up(st.bump_ptr, MIN_ALIGN)
+        } else {
+            base
+        };
+        if cur.saturating_add(block_size) > new_end {
+            return ptr::null_mut();
         }
-
-        st.bump_ptr = base + block_size;
-        st.bump_end = base + needed_pages * PAGE_SIZE;
-        base as *mut u8
+        st.bump_ptr = cur + block_size;
+        st.bump_end = new_end;
+        cur as *mut u8
     }
 
     #[inline]
@@ -124,7 +130,9 @@ impl WasmSegregatedAlloc {
 unsafe impl GlobalAlloc for WasmSegregatedAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let align = layout.align().max(MIN_ALIGN);
-        let (bin, block_size) = Self::bin_for(layout);
+        let Some((bin, block_size)) = Self::bin_for(layout) else {
+            return ptr::null_mut();
+        };
         let base = self.alloc_raw(bin, block_size);
         if base.is_null() || align <= MIN_ALIGN {
             return base;
@@ -139,7 +147,9 @@ unsafe impl GlobalAlloc for WasmSegregatedAlloc {
             return;
         }
         let align = layout.align().max(MIN_ALIGN);
-        let (bin, _) = Self::bin_for(layout);
+        let Some((bin, _)) = Self::bin_for(layout) else {
+            return;
+        };
         let base = if align <= MIN_ALIGN {
             ptr
         } else {
@@ -153,8 +163,11 @@ unsafe impl GlobalAlloc for WasmSegregatedAlloc {
             return ptr::null_mut();
         };
         // O(1) zero-copy in-place realloc whenever new_size fits in the same power-of-two bin!
-        let (old_bin, _) = Self::bin_for(layout);
-        let (new_bin, _) = Self::bin_for(new_layout);
+        let (Some((old_bin, _)), Some((new_bin, _))) =
+            (Self::bin_for(layout), Self::bin_for(new_layout))
+        else {
+            return ptr::null_mut();
+        };
         if old_bin == new_bin {
             return ptr;
         }

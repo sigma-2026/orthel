@@ -9,10 +9,12 @@ const {
   decodeResponseView,
   edgeMidpoint,
   encodeRequest,
+  extractJunctionPoints,
   OTHL_MAGIC,
   OTHL_VERSION,
   OrthelError,
   pointsToPolylineAttr,
+  pointsToSplineSvgPath,
   pointsToSvgPath,
   REQ_EDGE_BYTES,
   REQ_HEADER_BYTES,
@@ -127,7 +129,7 @@ test("encodeRequest <-> decodeRequest roundtrips placementStrategy, nested group
   ]);
 });
 
-test("SVG helpers generate rounded paths, polyline attrs, and exact midpoints", () => {
+test("SVG helpers generate rounded paths, splines, junction points, polyline attrs, and midpoints", () => {
   const pts = [
     { x: 0, y: 0 },
     { x: 100, y: 0 },
@@ -137,4 +139,66 @@ test("SVG helpers generate rounded paths, polyline attrs, and exact midpoints", 
   assert.ok(path.startsWith("M 0 0 L 90 0 Q 100 0 100 10 L 100 100"));
   assert.equal(pointsToPolylineAttr(pts), "0,0 100,0 100,100");
   assert.deepEqual(edgeMidpoint(pts), { x: 100, y: 0 });
+
+  const spline = pointsToSplineSvgPath(pts, 0.5);
+  assert.ok(spline.startsWith("M 0 0 C "));
+  assert.ok(spline.endsWith(" 100 100"));
+  assert.equal(pointsToSplineSvgPath(pts, 0), "M 0 0 L 100 0 L 100 100");
+
+  const jpts = extractJunctionPoints([
+    [
+      { x: 0, y: 50 },
+      { x: 100, y: 50 },
+      { x: 100, y: 0 },
+    ],
+    [
+      { x: 0, y: 50 },
+      { x: 100, y: 50 },
+      { x: 100, y: 100 },
+    ],
+  ]);
+  assert.deepEqual(jpts, [{ x: 100, y: 50 }]);
+});
+
+test("encodeRequest <-> decodeRequest roundtrips ext options, model order, fixedRatio, and labelPlacement", () => {
+  const graph = {
+    nodes: [
+      { id: 1, width: 100, height: 80, groupId: 1, portConstraint: "fixedRatio" },
+      { id: 2, width: 100, height: 80 },
+    ],
+    ports: [{ id: 10, nodeIndex: 0, side: "east", order: 0, offsetX: 0.25, offsetY: 0 }],
+    edges: [
+      {
+        id: 1,
+        sourceNode: 0,
+        sourcePort: 0,
+        targetNode: 1,
+        labelWidth: 40,
+        labelHeight: 16,
+        labelPlacement: "head",
+      },
+      {
+        id: 2,
+        sourceNode: 0,
+        targetNode: 1,
+        labelWidth: 40,
+        labelHeight: 16,
+        labelPlacement: "tail",
+      },
+    ],
+  };
+  const encoded = encodeRequest(graph, {
+    groupPadding: 16,
+    groupPaddingTop: 44,
+    aspectRatio: 1.75,
+    preserveModelOrder: true,
+  });
+  const decoded = decodeRequest(encoded);
+  assert.equal(decoded.options.groupPadding, 16);
+  assert.equal(decoded.options.groupPaddingTop, 44);
+  assert.equal(decoded.options.aspectRatio, 1.75);
+  assert.equal(decoded.options.preserveModelOrder, true);
+  assert.equal(decoded.graph.nodes[0].portConstraint, "fixedRatio");
+  assert.equal(decoded.graph.edges[0].labelPlacement, "head");
+  assert.equal(decoded.graph.edges[1].labelPlacement, "tail");
 });

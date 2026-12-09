@@ -2,13 +2,17 @@ export type Direction = "right" | "down" | "left" | "up";
 
 export type PortSide = "auto" | "north" | "east" | "south" | "west";
 
-export type PortConstraint = "free" | "fixedSide" | "fixedOrder" | "fixedPosition";
+export type PortConstraint = "free" | "fixedSide" | "fixedOrder" | "fixedPosition" | "fixedRatio";
+
+export type LabelPlacement = "center" | "head" | "tail";
 
 export type PlacementStrategy = "balanced" | "compact";
 
 export type LayeringStrategy = "networkSimplex" | "longestPath";
 
-export type LayoutAlgorithm = "layered" | "tree" | "force";
+export type ResolvedLayoutAlgorithm = "layered" | "tree" | "force";
+
+export type LayoutAlgorithm = ResolvedLayoutAlgorithm | "auto";
 
 export interface Point {
   x: number;
@@ -54,6 +58,8 @@ export interface OrthelEdge {
   labelWidth?: number;
   /** Optional edge label height (`0` or omitted when unlabeled). */
   labelHeight?: number;
+  /** Optional preferred edge label anchor position (`"center"` | `"head"` | `"tail"`). */
+  labelPlacement?: LabelPlacement;
 }
 
 export interface PreviousNodePos {
@@ -84,6 +90,12 @@ export interface OrthelOptions {
   edgeSpacing?: number;
   padding?: number;
   groupPadding?: number;
+  /** Optional independent top padding for group containers (e.g. header bar). `0` uses `groupPadding`. */
+  groupPaddingTop?: number;
+  /** Optional target `width / height` aspect ratio for 2D disconnected-component packing (`0` = 1D stack). */
+  aspectRatio?: number;
+  /** Preserve input node declaration order within every layer during crossing minimization. */
+  preserveModelOrder?: boolean;
   /** Mental-Map stability weight in [0, 1]. Default: 0.65. */
   stabilityWeight?: number;
   crossingSweeps?: number;
@@ -103,6 +115,9 @@ export const DEFAULT_OPTIONS: Required<OrthelOptions> = Object.freeze({
   edgeSpacing: 12,
   padding: 24,
   groupPadding: 20,
+  groupPaddingTop: 0,
+  aspectRatio: 0,
+  preserveModelOrder: false,
   stabilityWeight: 0.65,
   crossingSweeps: 8,
   placementStrategy: "balanced",

@@ -23,9 +23,18 @@ pub(crate) struct StrategyPlacer(pub(crate) PlacementStrategy);
 
 impl CoordinateAssigner for StrategyPlacer {
     fn assign_coordinates(&self, ctx: &PipelineContext<'_>, ordered: OrderedGraph) -> PlacedGraph {
-        match self.0 {
-            PlacementStrategy::Balanced => BrandesKopfPlacer.assign_coordinates(ctx, ordered),
-            PlacementStrategy::Compact => CompactAlignedPlacer.assign_coordinates(ctx, ordered),
-        }
+        let frame = crate::geom::AxisFrame::new(ctx.options.direction);
+        let primary = nodes::compute_primary_layout(
+            ctx,
+            &ordered.layered.layers,
+            &ordered.layered.layer_of_node,
+            ordered.layered.real_node_count,
+            frame,
+        );
+        let (centers, total_secondary) = match self.0 {
+            PlacementStrategy::Balanced => brandes_kopf::compute_bk_centers(ctx, &ordered, frame),
+            PlacementStrategy::Compact => nodes::compute_compact_centers(ctx, &ordered, frame),
+        };
+        nodes::assemble_placed_graph(ctx, ordered, &primary, &centers, total_secondary, frame)
     }
 }

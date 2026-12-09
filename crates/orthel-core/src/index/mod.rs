@@ -8,8 +8,8 @@
 pub(crate) mod csr;
 mod mental_map;
 pub(crate) mod sort;
+#[cfg(test)]
 mod sorted_map;
 
 pub(crate) use csr::Csr;
 pub(crate) use mental_map::MentalMapIndex;
-pub(crate) use sorted_map::SortedMap;

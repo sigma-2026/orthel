@@ -44,6 +44,7 @@ impl<K: Ord, V> SortedMap<K, V> {
     }
 
     /// Returns `true` if the map contains no entries.
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()

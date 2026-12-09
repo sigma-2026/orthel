@@ -40,3 +40,36 @@ impl Direction {
         matches!(self, Self::Left | Self::Up)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discriminants_roundtrip_and_out_of_range_values_are_rejected() {
+        let cases = [
+            (0_u8, Direction::Right),
+            (1, Direction::Down),
+            (2, Direction::Left),
+            (3, Direction::Up),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(Direction::from_u8(raw), Some(expected));
+            assert_eq!(expected as u8, raw, "ABI discriminant for {expected:?}");
+        }
+        for raw in 4..=255_u8 {
+            assert_eq!(Direction::from_u8(raw), None, "must reject {raw}");
+        }
+    }
+
+    #[test]
+    fn axis_and_reversal_predicates_agree_with_the_documented_meaning() {
+        assert!(Direction::Right.is_horizontal() && Direction::Left.is_horizontal());
+        assert!(!Direction::Down.is_horizontal() && !Direction::Up.is_horizontal());
+
+        assert!(Direction::Left.is_reversed() && Direction::Up.is_reversed());
+        assert!(!Direction::Right.is_reversed() && !Direction::Down.is_reversed());
+
+        assert_eq!(Direction::default(), Direction::Right);
+    }
+}

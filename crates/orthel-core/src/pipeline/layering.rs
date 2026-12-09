@@ -34,33 +34,211 @@ pub(crate) struct StrategyLayerer(pub(crate) LayeringStrategy);
 
 impl LayerAssigner for StrategyLayerer {
     fn assign_layers(&self, ctx: &PipelineContext<'_>, acyclic: AcyclicGraph) -> LayeredGraph {
-        match self.0 {
-            LayeringStrategy::NetworkSimplex => NetworkSimplexLayerer.assign_layers(ctx, acyclic),
-            LayeringStrategy::LongestPath => LongestPathLayerer.assign_layers(ctx, acyclic),
+        let real_count = ctx.graph.nodes.len();
+        let has_hints = ctx.graph.nodes.iter().any(|n| n.layer_hint.is_some());
+        let has_groups = ctx.graph.nodes.iter().any(|n| n.group_id.is_some());
+        let mut ranks = if !has_hints && has_groups {
+            try_group_block_ranks(ctx, &acyclic, real_count)
+                .unwrap_or_else(|| standard_ranks(self.0, ctx, &acyclic, real_count, has_hints))
+        } else {
+            standard_ranks(self.0, ctx, &acyclic, real_count, has_hints)
+        };
+        if !has_hints && has_groups {
+            push_external_sinks_past_groups(ctx, &acyclic, &mut ranks);
+        }
+        build_proper_layered_graph(acyclic, real_count, ranks)
+    }
+}
+
+/// Place ungrouped pure-sink nodes whose predecessors all belong to a single root
+/// group strictly past that group's rightmost layer so they sit cleanly outside
+/// the group along the flow axis rather than stacked vertically above/below it.
+#[inline(never)]
+fn push_external_sinks_past_groups(
+    ctx: &PipelineContext<'_>,
+    acyclic: &AcyclicGraph,
+    ranks: &mut [usize],
+) {
+    let n = ranks.len();
+    let gdefs = &ctx.graph.groups;
+    let mut has_out = vec![false; n];
+    let mut pred_root = vec![u32::MAX; n];
+    let mut pred_mixed = vec![false; n];
+    for e in &acyclic.edges {
+        if e.is_self_loop {
+            continue;
+        }
+        has_out[e.source] = true;
+        let Some(gid) = ctx.graph.nodes[e.source].group_id else {
+            pred_mixed[e.target] = true;
+            continue;
+        };
+        let root = crate::pipeline::placement::groups::root_group(gdefs, gid);
+        if pred_root[e.target] == u32::MAX {
+            pred_root[e.target] = root;
+        } else if pred_root[e.target] != root {
+            pred_mixed[e.target] = true;
+        }
+    }
+    for u in 0..n {
+        if ctx.graph.nodes[u].group_id.is_some()
+            || has_out[u]
+            || pred_mixed[u]
+            || pred_root[u] == u32::MAX
+        {
+            continue;
+        }
+        let target_root = pred_root[u];
+        let mut max_r = 0_usize;
+        for (v, node) in ctx.graph.nodes.iter().enumerate() {
+            if let Some(gid) = node.group_id {
+                if crate::pipeline::placement::groups::root_group(gdefs, gid) == target_root {
+                    max_r = max_r.max(ranks[v]);
+                }
+            }
+        }
+        if ranks[u] <= max_r {
+            ranks[u] = max_r + 1;
         }
     }
 }
 
+fn standard_ranks(
+    strategy: LayeringStrategy,
+    ctx: &PipelineContext<'_>,
+    acyclic: &AcyclicGraph,
+    real_count: usize,
+    has_hints: bool,
+) -> Vec<usize> {
+    let use_simplex = strategy == LayeringStrategy::NetworkSimplex && real_count >= 2 && !has_hints;
+    let initial = longest_path_ranks(ctx, acyclic, real_count, !use_simplex);
+    if use_simplex {
+        run_network_simplex(ctx, acyclic, real_count, initial)
+    } else {
+        initial
+    }
+}
+
+/// Partition multi-group graphs into disjoint layer bands per top-level group whenever
+/// the contracted group-level dependency graph is acyclic (detected via Bellman–Ford).
+#[inline(never)]
+fn try_group_block_ranks(
+    ctx: &PipelineContext<'_>,
+    acyclic: &AcyclicGraph,
+    n: usize,
+) -> Option<Vec<usize>> {
+    let gdefs = &ctx.graph.groups;
+    let mut keys: Vec<u32> = Vec::new();
+    let mut block_of = vec![0_usize; n];
+    let mut group_blocks = 0_usize;
+    for (u, node) in ctx.graph.nodes.iter().enumerate() {
+        let key = node.group_id.map_or(u32::MAX - (u as u32), |gid| {
+            crate::pipeline::placement::groups::root_group(gdefs, gid)
+        });
+        let mut pos = keys.len();
+        for (idx, &k) in keys.iter().enumerate() {
+            if k == key {
+                pos = idx;
+                break;
+            }
+        }
+        if pos == keys.len() {
+            group_blocks += usize::from(node.group_id.is_some());
+            keys.push(key);
+        }
+        block_of[u] = pos;
+    }
+    let bcount = keys.len();
+    if group_blocks < 2 {
+        return None;
+    }
+
+    // Intra-block longest-path ranks (DAG relaxation).
+    let mut local_rank = vec![0_usize; n];
+    for _ in 0..n {
+        let mut changed = false;
+        for e in &acyclic.edges {
+            if !e.is_self_loop && block_of[e.source] == block_of[e.target] {
+                let cand = local_rank[e.source] + 1;
+                if cand > local_rank[e.target] {
+                    local_rank[e.target] = cand;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut span = vec![1_usize; bcount];
+    for u in 0..n {
+        let b = block_of[u];
+        span[b] = span[b].max(local_rank[u] + 1);
+    }
+
+    // Inter-block longest-path offsets via Bellman–Ford; update on iteration `bcount` => cycle.
+    let mut off = vec![0_usize; bcount];
+    for iter in 0..=bcount {
+        let mut changed = false;
+        for e in &acyclic.edges {
+            if !e.is_self_loop {
+                let (ba, bb) = (block_of[e.source], block_of[e.target]);
+                if ba != bb {
+                    let cand = off[ba] + span[ba];
+                    if cand > off[bb] {
+                        if iter == bcount {
+                            return None;
+                        }
+                        off[bb] = cand;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for u in 0..n {
+        local_rank[u] += off[block_of[u]];
+    }
+
+    // Pull net-outflow nodes right within their group's band to shorten cross-group edges.
+    for step in 0..n {
+        let u = n - 1 - step;
+        let b = block_of[u];
+        let mut hi = off[b] + span[b] - 1;
+        let mut net = 0_i32;
+        for e in &acyclic.edges {
+            if !e.is_self_loop {
+                if e.source == u {
+                    hi = hi.min(local_rank[e.target].saturating_sub(1));
+                    net += 1;
+                } else if e.target == u {
+                    net -= 1;
+                }
+            }
+        }
+        if net > 0 && hi > local_rank[u] {
+            local_rank[u] = hi;
+        }
+    }
+
+    compact_empty_ranks(&mut local_rank);
+    Some(local_rank)
+}
+
 impl LayerAssigner for LongestPathLayerer {
     fn assign_layers(&self, ctx: &PipelineContext<'_>, acyclic: AcyclicGraph) -> LayeredGraph {
-        let real_count = ctx.graph.nodes.len();
-        let layers = longest_path_ranks(ctx, &acyclic, real_count, true);
-        build_proper_layered_graph(acyclic, real_count, layers)
+        StrategyLayerer(LayeringStrategy::LongestPath).assign_layers(ctx, acyclic)
     }
 }
 
 impl LayerAssigner for NetworkSimplexLayerer {
     fn assign_layers(&self, ctx: &PipelineContext<'_>, acyclic: AcyclicGraph) -> LayeredGraph {
-        let real_count = ctx.graph.nodes.len();
-        let has_hints = ctx.graph.nodes.iter().any(|n| n.layer_hint.is_some());
-        let initial = longest_path_ranks(ctx, &acyclic, real_count, has_hints);
-
-        if real_count < 2 || has_hints {
-            return build_proper_layered_graph(acyclic, real_count, initial);
-        }
-
-        let optimized = run_network_simplex(ctx, &acyclic, real_count, initial);
-        build_proper_layered_graph(acyclic, real_count, optimized)
+        StrategyLayerer(LayeringStrategy::NetworkSimplex).assign_layers(ctx, acyclic)
     }
 }
 
@@ -90,7 +268,6 @@ fn longest_path_ranks(
 
     let mut layer_of_node = vec![0_usize; real_count];
     let mut queue: Vec<usize> = Vec::with_capacity(real_count);
-    let initial_in_deg = in_deg.clone();
 
     for (u, node) in ctx.graph.nodes.iter().enumerate() {
         if let Some(hint) = node.layer_hint {
@@ -104,6 +281,7 @@ fn longest_path_ranks(
             queue.push(u);
         }
     }
+    let initial_sources = queue.len();
 
     let mut head = 0_usize;
     while head < queue.len() {
@@ -122,12 +300,14 @@ fn longest_path_ranks(
     }
 
     if tighten_sources {
-        for (u, node) in ctx.graph.nodes.iter().enumerate() {
-            if node.layer_hint.is_none() && initial_in_deg[u] == 0 && out_deg[u] > 0 {
-                if let Some(min_succ_layer) = adj.row(u).iter().map(|&v| layer_of_node[v]).min() {
-                    if min_succ_layer > layer_of_node[u] + 1 {
-                        layer_of_node[u] = min_succ_layer - 1;
-                    }
+        for &u in &queue[..initial_sources] {
+            if ctx.graph.nodes[u].layer_hint.is_none() && out_deg[u] > 0 {
+                let mut min_succ = usize::MAX;
+                for &v in adj.row(u) {
+                    min_succ = min_succ.min(layer_of_node[v]);
+                }
+                if min_succ != usize::MAX && min_succ > layer_of_node[u] + 1 {
+                    layer_of_node[u] = min_succ - 1;
                 }
             }
         }
@@ -141,7 +321,37 @@ fn longest_path_ranks(
         }
     }
 
+    // Compact sparse empty layers (e.g., from large `layer_hint` gaps) while strictly
+    // preserving relative layer ordering, preventing empty-bucket and dummy-vertex DoS.
+    compact_empty_ranks(&mut layer_of_node);
+
     layer_of_node
+}
+
+/// Remove completely empty layer indices while preserving strict rank ordering.
+#[inline(never)]
+fn compact_empty_ranks(ranks: &mut [usize]) {
+    let max_r = ranks.iter().copied().max().unwrap_or(0);
+    if ranks.len() <= 1 || max_r < ranks.len() {
+        return;
+    }
+    let mut present = vec![false; max_r + 1];
+    for &r in ranks.iter() {
+        present[r] = true;
+    }
+    let mut map = vec![0_usize; max_r + 1];
+    let mut next_id = 0_usize;
+    for (r, &used) in present.iter().enumerate() {
+        if used {
+            map[r] = next_id;
+            next_id += 1;
+        }
+    }
+    if next_id <= max_r {
+        for r in ranks.iter_mut() {
+            *r = map[*r];
+        }
+    }
 }
 
 /// Clean-room Gansner–Koutsofios–North–Vo (1993) Network Simplex solver minimizing
@@ -152,12 +362,12 @@ fn run_network_simplex(
     n: usize,
     initial: Vec<usize>,
 ) -> Vec<usize> {
-    let mut pairs: Vec<(u32, u32)> = acyclic
-        .edges
-        .iter()
-        .filter(|e| !e.is_self_loop)
-        .map(|e| (e.source as u32, e.target as u32))
-        .collect();
+    let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(acyclic.edges.len());
+    for e in &acyclic.edges {
+        if !e.is_self_loop {
+            pairs.push((e.source as u32, e.target as u32));
+        }
+    }
     if pairs.is_empty() {
         return initial;
     }
@@ -202,8 +412,11 @@ fn run_network_simplex(
         incident.push_at(&mut inc_cur, ev[eidx], eidx);
     }
 
+    let mut rank: Vec<i32> = Vec::with_capacity(initial.len());
     #[allow(clippy::cast_possible_wrap)]
-    let mut rank: Vec<i32> = initial.into_iter().map(|r| r as i32).collect();
+    for &r in &initial {
+        rank.push(r as i32);
+    }
 
     // 1. Build a feasible tight spanning tree using an active frontier list (avoids O(K*E) rescans).
     let mut in_tree_node = vec![false; n];
@@ -269,9 +482,7 @@ fn run_network_simplex(
             let u = eu[eidx];
             let v = ev[eidx];
             let new_node = if u_in { v } else { u };
-            in_tree[eidx] = true;
-            tree_adj[u].push((v as u32, eidx as u32));
-            tree_adj[v].push((u as u32, eidx as u32));
+            add_tree_edge(&mut tree_adj, &mut in_tree, u, v, eidx);
             in_tree_node[new_node] = true;
             tree_count += 1;
             grow_tight_tree(
@@ -299,7 +510,7 @@ fn run_network_simplex(
     let mut postorder = Vec::with_capacity(n);
     let mut sub_net = vec![0_i32; n];
     let mut visited = vec![false; n];
-    let mut dfs_stack: Vec<(usize, bool)> = Vec::with_capacity(n * 2);
+    let mut dfs_stack: Vec<usize> = Vec::with_capacity(n * 2);
 
     let max_pivots = (2 * n).clamp(64, 384);
     let mut enter_cursor = 0_usize;
@@ -381,11 +592,9 @@ fn run_network_simplex(
         let (lu, lv) = (eu[leave_eidx], ev[leave_eidx]);
         let (nu, nv) = (eu[enter_eidx], ev[enter_eidx]);
         in_tree[leave_eidx] = false;
-        in_tree[enter_eidx] = true;
         tree_adj[lu].retain(|&(_, idx)| idx as usize != leave_eidx);
         tree_adj[lv].retain(|&(_, idx)| idx as usize != leave_eidx);
-        tree_adj[nu].push((nv as u32, enter_eidx as u32));
-        tree_adj[nv].push((nu as u32, enter_eidx as u32));
+        add_tree_edge(&mut tree_adj, &mut in_tree, nu, nv, enter_eidx);
 
         if min_slack != 0 {
             let delta = if tail_in_sub { -min_slack } else { min_slack };
@@ -398,8 +607,19 @@ fn run_network_simplex(
     }
 
     // 3. Normalize minimum rank to 0.
-    let min_r = rank.iter().copied().min().unwrap_or(0);
-    let mut out: Vec<usize> = rank.into_iter().map(|r| (r - min_r) as usize).collect();
+    let mut min_r = i32::MAX;
+    for &r in &rank {
+        if r < min_r {
+            min_r = r;
+        }
+    }
+    if min_r == i32::MAX {
+        min_r = 0;
+    }
+    let mut out: Vec<usize> = Vec::with_capacity(rank.len());
+    for &r in &rank {
+        out.push((r - min_r) as usize);
+    }
 
     // 4. Balance equal-in/out-weight nodes across slack intervals to reduce peak layer width.
     balance_layers(ctx, &eu, &ev, &ew, &incident, &mut out);
@@ -437,15 +657,26 @@ fn grow_tight_tree(
             if rank[b] - rank[a] == 1 {
                 in_tree_node[other] = true;
                 *tree_count += 1;
-                in_tree[eidx] = true;
-                tree_adj[u].push((other as u32, eidx as u32));
-                tree_adj[other].push((u as u32, eidx as u32));
+                add_tree_edge(tree_adj, in_tree, u, other, eidx);
                 queue.push(other);
             } else {
                 frontier.push(eidx);
             }
         }
     }
+}
+
+#[inline(never)]
+fn add_tree_edge(
+    tree_adj: &mut [Vec<(u32, u32)>],
+    in_tree: &mut [bool],
+    u: usize,
+    v: usize,
+    eidx: usize,
+) {
+    in_tree[eidx] = true;
+    tree_adj[u].push((v as u32, eidx as u32));
+    tree_adj[v].push((u as u32, eidx as u32));
 }
 
 /// Iterative post-order DFS assigning `(low, lim)` intervals, `edge_child`, and `postorder`.
@@ -461,7 +692,7 @@ fn index_tree(
     edge_child: &mut [usize],
     postorder: &mut Vec<usize>,
     visited: &mut [bool],
-    stack: &mut Vec<(usize, bool)>,
+    stack: &mut Vec<usize>,
 ) {
     parent.fill(usize::MAX);
     parent_edge.fill(usize::MAX);
@@ -475,9 +706,10 @@ fn index_tree(
             continue;
         }
         visited[root] = true;
-        stack.push((root, false));
-        while let Some((u, exiting)) = stack.pop() {
-            if exiting {
+        stack.push(root << 1);
+        while let Some(packed) = stack.pop() {
+            let u = packed >> 1;
+            if (packed & 1) != 0 {
                 lim[u] = timer;
                 timer += 1;
                 postorder.push(u);
@@ -486,14 +718,14 @@ fn index_tree(
                 }
             } else {
                 low[u] = timer;
-                stack.push((u, true));
+                stack.push((u << 1) | 1);
                 for &(nbr, eidx) in &tree_adj[u] {
                     let nbr = nbr as usize;
                     if !visited[nbr] {
                         visited[nbr] = true;
                         parent[nbr] = u;
                         parent_edge[nbr] = eidx as usize;
-                        stack.push((nbr, false));
+                        stack.push(nbr << 1);
                     }
                 }
             }
@@ -577,6 +809,8 @@ fn build_proper_layered_graph(
     real_node_count: usize,
     mut layer_of_node: Vec<usize>,
 ) -> LayeredGraph {
+    const MAX_DUMMY_VERTICES: usize = 65_536;
+
     let layer_count = layer_of_node.iter().copied().max().map_or(0, |m| m + 1);
     let mut layers: Vec<Vec<usize>> = vec![Vec::new(); layer_count];
     for (node_idx, &layer_idx) in layer_of_node.iter().enumerate() {
@@ -586,6 +820,7 @@ fn build_proper_layered_graph(
     let edge_count = acyclic.edges.len();
     let mut segment_edges = Vec::with_capacity(edge_count);
     let mut edge_chains: Vec<Vec<usize>> = vec![Vec::new(); edge_count];
+    let mut dummy_budget = MAX_DUMMY_VERTICES;
 
     for we in &acyclic.edges {
         if we.is_self_loop {
@@ -606,7 +841,12 @@ fn build_proper_layered_graph(
         }
 
         let span = l_tgt - l_src;
-        let mut chain = Vec::with_capacity(span - 1);
+        let needed = span - 1;
+        if needed > dummy_budget {
+            continue;
+        }
+        dummy_budget -= needed;
+        let mut chain = Vec::with_capacity(needed);
         let mut prev_v = we.source;
 
         for (intermediate_layer, layer_vec) in

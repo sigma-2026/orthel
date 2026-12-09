@@ -21,6 +21,12 @@ pub const FLAG_LONGEST_PATH_LAYERING: u32 = 1 << 3;
 pub const FLAG_ALGO_TREE: u32 = 1 << 4;
 /// Option flag bit 5: select `LayoutAlgorithm::Force`.
 pub const FLAG_ALGO_FORCE: u32 = 1 << 5;
+/// Option flag bit 6: request includes trailing extended options `(group_padding_top, aspect_ratio)`.
+pub const FLAG_HAS_EXT_OPTIONS: u32 = 1 << 6;
+/// Option flag bit 7: preserve input node declaration order within every layer.
+pub const FLAG_PRESERVE_MODEL_ORDER: u32 = 1 << 7;
+/// Option flag bit 8: request includes trailing per-edge `LabelPlacement` u32 section.
+pub const FLAG_HAS_EDGE_LABEL_PLACEMENTS: u32 = 1 << 8;
 
 /// Response edge flag bit 0: edge was temporarily reversed during cycle breaking.
 pub const RESP_EDGE_FLAG_REVERSED: u32 = 1 << 0;
@@ -43,6 +49,10 @@ pub const REQ_PREV_NODE_BYTES: usize = 20;
 pub const REQ_GROUP_BYTES: usize = 8;
 /// Byte size of one encoded request edge label dimension pair (`label_width`, `label_height`).
 pub const REQ_EDGE_LABEL_BYTES: usize = 8;
+/// Byte size of the optional extended options block (`group_padding_top`, `aspect_ratio`).
+pub const REQ_EXT_OPTIONS_BYTES: usize = 8;
+/// Byte size of one encoded request edge label placement discriminant (`u32`).
+pub const REQ_EDGE_LABEL_PLACEMENT_BYTES: usize = 4;
 
 /// Byte size of the response header (`magic`, `version`, bounds, counts, metrics).
 pub const RESP_HEADER_BYTES: usize = 48;

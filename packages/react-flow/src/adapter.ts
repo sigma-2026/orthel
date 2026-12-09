@@ -1,11 +1,13 @@
 import {
   edgeMidpoint,
   pointsToSvgPath,
+  type Direction,
   type GroupBounds,
   type OrthelEdge,
   type OrthelGraph,
   type OrthelGroup,
   type OrthelNode,
+  type OrthelOptions,
   type OrthelPort,
   type OrthelResult,
   type Point,
@@ -14,8 +16,10 @@ import {
 } from "orthel";
 import type { StableIdRegistry } from "./id-registry.js";
 import type {
+  FlowDirection,
   FlowEdgeLike,
   FlowEdgeOrthelData,
+  FlowHandlePosition,
   FlowLayoutOptions,
   FlowNodeLike,
 } from "./types.js";
@@ -23,6 +27,54 @@ import type {
 const DEFAULT_NODE_WIDTH = 180;
 const DEFAULT_NODE_HEIGHT = 64;
 const DEFAULT_CORNER_RADIUS = 8;
+
+/**
+ * Normalize native orthel directions and classic `dagre` `rankdir` aliases
+ * (`"LR" | "TB" | "RL" | "BT"`) into a canonical `Direction`.
+ */
+export function normalizeFlowDirection(direction?: FlowDirection): Direction {
+  switch (direction) {
+    case "TB":
+    case "down":
+      return "down";
+    case "RL":
+    case "left":
+      return "left";
+    case "BT":
+    case "up":
+      return "up";
+    case "LR":
+    case "right":
+    default:
+      return "right";
+  }
+}
+
+/** Convert `FlowLayoutOptions` into canonical `OrthelOptions` for `OrthelEngine`. */
+export function toOrthelOptions(options: FlowLayoutOptions = {}): OrthelOptions {
+  const {
+    direction,
+    defaultNodeWidth: _dw,
+    defaultNodeHeight: _dh,
+    edgeCornerRadius: _cr,
+    assignHandlePositions: _ahp,
+    ...rest
+  } = options;
+  return {
+    ...rest,
+    ...(direction !== undefined ? { direction: normalizeFlowDirection(direction) } : {}),
+  };
+}
+
+function handlePositionsForDirection(direction: Direction): {
+  sourcePosition: FlowHandlePosition;
+  targetPosition: FlowHandlePosition;
+} {
+  if (direction === "down") return { sourcePosition: "bottom", targetPosition: "top" };
+  if (direction === "up") return { sourcePosition: "top", targetPosition: "bottom" };
+  if (direction === "left") return { sourcePosition: "left", targetPosition: "right" };
+  return { sourcePosition: "right", targetPosition: "left" };
+}
 
 export interface FlowGraphTranslation {
   graph: OrthelGraph;
@@ -45,29 +97,30 @@ function clipPolylineToGroupBorder(pts: Point[], isStart: boolean, box: GroupBou
     p.y >= box.y - 0.5 &&
     p.y <= box.y + box.height + 0.5;
   const ordered = isStart ? out : [...out].reverse();
+  if (!inside(ordered[0]!)) return pts;
   let cutIdx = 0;
-  while (cutIdx + 1 < ordered.length && inside(ordered[cutIdx]!)) {
-    if (!inside(ordered[cutIdx + 1]!)) break;
+  while (cutIdx + 1 < ordered.length && inside(ordered[cutIdx + 1]!)) {
     cutIdx++;
   }
+  // Entire polyline lies inside `box`: keep original orthogonal route untouched.
+  if (cutIdx + 1 >= ordered.length) return pts;
   const a = ordered[cutIdx]!;
-  const b = ordered[Math.min(cutIdx + 1, ordered.length - 1)]!;
+  const b = ordered[cutIdx + 1]!;
   let clipped: Point;
   if (Math.abs(a.y - b.y) < 1e-2) {
     const x = b.x >= a.x ? box.x + box.width : box.x;
-    clipped = { x, y: Math.min(Math.max(a.y, box.y), box.y + box.height) };
-  } else {
+    clipped = { x, y: a.y };
+  } else if (Math.abs(a.x - b.x) < 1e-2) {
     const y = b.y >= a.y ? box.y + box.height : box.y;
-    clipped = { x: Math.min(Math.max(a.x, box.x), box.x + box.width), y };
+    clipped = { x: a.x, y };
+  } else {
+    return pts;
   }
   const trimmed = [clipped, ...ordered.slice(cutIdx + 1)];
   return isStart ? trimmed : trimmed.reverse();
 }
 
-function defaultHandleSide(
-  role: "source" | "target",
-  direction: FlowLayoutOptions["direction"] = "right",
-): PortSide {
+function defaultHandleSide(role: "source" | "target", direction: Direction = "right"): PortSide {
   if (direction === "down") return role === "source" ? "south" : "north";
   if (direction === "up") return role === "source" ? "north" : "south";
   if (direction === "left") return role === "source" ? "west" : "east";
@@ -87,6 +140,7 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
 ): FlowGraphTranslation {
   const defaultWidth = options.defaultNodeWidth ?? DEFAULT_NODE_WIDTH;
   const defaultHeight = options.defaultNodeHeight ?? DEFAULT_NODE_HEIGHT;
+  const direction = normalizeFlowDirection(options.direction);
 
   // Detect React Flow sub-flow parent containers (nodes referenced by another node's `parentId`).
   const parentIdsInUse = new Set<string>();
@@ -189,7 +243,9 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     const orthelIdx = flowToOrthelNodeIndex[i];
     if (orthelIdx === undefined) continue;
     let cur = flowNodes[i]!.parentId;
-    while (cur) {
+    const visited = new Set<string>();
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
       if (!firstLeafByContainerId.has(cur)) firstLeafByContainerId.set(cur, orthelIdx);
       cur = parentOfContainer.get(cur);
     }
@@ -215,11 +271,11 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
 
     const sourcePort =
       srcGroupId === undefined && fe.sourceHandle != null && fe.sourceHandle !== ""
-        ? registerPort(src, fe.sourceHandle, defaultHandleSide("source", options.direction))
+        ? registerPort(src, fe.sourceHandle, defaultHandleSide("source", direction))
         : undefined;
     const targetPort =
       tgtGroupId === undefined && fe.targetHandle != null && fe.targetHandle !== ""
-        ? registerPort(tgt, fe.targetHandle, defaultHandleSide("target", options.direction))
+        ? registerPort(tgt, fe.targetHandle, defaultHandleSide("target", direction))
         : undefined;
 
     const labelWidth =
@@ -235,6 +291,7 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
       targetNode: tgt,
       ...(targetPort !== undefined ? { targetPort } : {}),
       ...(labelWidth && labelHeight ? { labelWidth, labelHeight } : {}),
+      ...(fe.labelPlacement !== undefined ? { labelPlacement: fe.labelPlacement } : {}),
     });
     edgeOriginalIndices.push(i);
   }
@@ -265,7 +322,8 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
 /**
  * Project an `OrthelResult` back onto immutable copies of the caller's flow nodes and edges.
  * Automatically sizes sub-flow parent containers, converts child positions into parent-relative
- * coordinates, and populates `orthelPoints`, `orthelPath`, and `orthelLabelPos` on edges.
+ * coordinates, assigns `sourcePosition`/`targetPosition` to match flow direction, and populates
+ * `orthelPoints`, `orthelPath`, `orthelLabelPos`, and `orthelWasReversed` on edges.
  */
 export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
   flowNodes: readonly N[],
@@ -278,6 +336,8 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
   edges: Array<E & { data: Record<string, unknown> & FlowEdgeOrthelData }>;
 } {
   const cornerRadius = options.edgeCornerRadius ?? DEFAULT_CORNER_RADIUS;
+  const assignHandles = options.assignHandlePositions !== false;
+  const handlePositions = handlePositionsForDirection(normalizeFlowDirection(options.direction));
   const groupBoundsById = new Map(result.groups.map((g) => [g.groupId, g]));
 
   // Map container `id` -> computed world origin so children convert cleanly to parent-relative coords.
@@ -310,6 +370,7 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
     const parentOrigin = fn.parentId ? containerOriginById.get(fn.parentId) : undefined;
     return {
       ...fn,
+      ...(assignHandles ? handlePositions : {}),
       position: {
         x: placed.x - (parentOrigin?.x ?? 0),
         y: placed.y - (parentOrigin?.y ?? 0),
@@ -317,7 +378,10 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
     };
   });
 
-  const routeByOriginalIndex = new Map<number, { points: Point[]; labelPos?: Point }>();
+  const routeByOriginalIndex = new Map<
+    number,
+    { points: Point[]; labelPos?: Point; wasReversed: boolean }
+  >();
   for (let i = 0; i < translation.edgeOriginalIndices.length; i++) {
     const origIdx = translation.edgeOriginalIndices[i]!;
     const er = result.edges[i];
@@ -334,6 +398,7 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
     routeByOriginalIndex.set(origIdx, {
       points: pts,
       ...(er?.labelPos ? { labelPos: er.labelPos } : {}),
+      wasReversed: Boolean(er?.wasReversed),
     });
   }
 
@@ -347,6 +412,7 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
         orthelPoints: points,
         orthelPath: pointsToSvgPath(points, cornerRadius),
         orthelLabelPos: routed?.labelPos ?? edgeMidpoint(points),
+        orthelWasReversed: routed?.wasReversed ?? false,
       },
     };
   });

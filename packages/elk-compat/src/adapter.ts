@@ -1,27 +1,39 @@
-import type {
-  AsyncLayoutRunner,
-  GroupBounds,
-  LayoutRunner,
-  OrthelEdge,
-  OrthelGraph,
-  OrthelGroup,
-  OrthelNode,
-  OrthelOptions,
-  OrthelPort,
-  OrthelResult,
-  Point,
+import {
+  extractJunctionPoints,
+  type AsyncLayoutRunner,
+  type GroupBounds,
+  type LayoutRunner,
+  type OrthelEdge,
+  type OrthelGraph,
+  type OrthelGroup,
+  type OrthelNode,
+  type OrthelOptions,
+  type OrthelPort,
+  type OrthelResult,
+  type Point,
 } from "orthel";
 import {
+  collectUnsupportedElkOptions,
+  mapElkLabelPlacement,
   mapElkOptions,
   mapElkPortConstraint,
   mapElkPortSide,
+  parseElkMinSize,
+  parseElkPaddingDetails,
   parseNumericOption,
 } from "./options.js";
-import type { ElkCompatEdge, ElkCompatNode } from "./types.js";
+import type { ElkCompatEdge, ElkCompatNode, ElkCompatSection } from "./types.js";
+
+export interface HyperedgeBinding {
+  junctionNodeIndex: number;
+  branchEdgeIndices: number[];
+}
 
 export interface ElkTranslation {
   graph: OrthelGraph;
   options: OrthelOptions;
+  /** Non-fatal warnings for ELK options ignored during translation. */
+  warnings: string[];
   /** Maps leaf node `id` -> index in `graph.nodes`. */
   nodeIndexById: Map<string, number>;
   /** Maps compound container node `id` -> assigned `groupId`. */
@@ -31,8 +43,10 @@ export interface ElkTranslation {
   allRawEdges: ElkCompatEdge[];
   /** Maps index in `graph.edges` -> index in `allRawEdges`. */
   edgeOriginalIndices: number[];
-  /** Maps raw edge index -> `{ srcGroupId?, tgtGroupId? }` when endpoint references a compound container. */
+  /** Maps index in `graph.edges` -> `{ srcGroupId?, tgtGroupId? }` when endpoint references a compound container. */
   edgeContainerEndpoints: Map<number, { srcGroupId?: number; tgtGroupId?: number }>;
+  /** Maps raw hyperedge index -> synthesized `0x0` junction node + branch indices in `graph.edges`. */
+  hyperedges: Map<number, HyperedgeBinding>;
 }
 
 /** Clip the start or end point of an orthogonal polyline onto the outer border of `box`. */
@@ -46,28 +60,113 @@ function clipPolylineToBoxBorder(pts: Point[], isStart: boolean, box: GroupBound
     p.y <= box.y + box.height + 0.5;
 
   const ordered = isStart ? out : [...out].reverse();
+  if (!inside(ordered[0]!)) return pts;
   let cutIdx = 0;
-  while (cutIdx + 1 < ordered.length && inside(ordered[cutIdx]!)) {
-    if (!inside(ordered[cutIdx + 1]!)) break;
+  while (cutIdx + 1 < ordered.length && inside(ordered[cutIdx + 1]!)) {
     cutIdx++;
   }
+  // Entire polyline lies inside `box`: keep original orthogonal route untouched.
+  if (cutIdx + 1 >= ordered.length) return pts;
   const a = ordered[cutIdx]!;
-  const b = ordered[Math.min(cutIdx + 1, ordered.length - 1)]!;
+  const b = ordered[cutIdx + 1]!;
   let clipped: Point;
   if (Math.abs(a.y - b.y) < 1e-2) {
     const x = b.x >= a.x ? box.x + box.width : box.x;
-    clipped = { x, y: Math.min(Math.max(a.y, box.y), box.y + box.height) };
-  } else {
+    clipped = { x, y: a.y };
+  } else if (Math.abs(a.x - b.x) < 1e-2) {
     const y = b.y >= a.y ? box.y + box.height : box.y;
-    clipped = { x: Math.min(Math.max(a.x, box.x), box.x + box.width), y };
+    clipped = { x: a.x, y };
+  } else {
+    return pts;
   }
   const trimmed = [clipped, ...ordered.slice(cutIdx + 1)];
   return isStart ? trimmed : trimmed.reverse();
 }
 
+function pointOnPolyline(pt: Point, poly: readonly Point[]): boolean {
+  const EPS = 0.75;
+  for (let i = 0; i < poly.length - 1; i++) {
+    const a = poly[i]!;
+    const b = poly[i + 1]!;
+    if (
+      Math.abs(a.y - b.y) <= EPS &&
+      Math.abs(pt.y - a.y) <= EPS &&
+      pt.x >= Math.min(a.x, b.x) - EPS &&
+      pt.x <= Math.max(a.x, b.x) + EPS
+    ) {
+      return true;
+    }
+    if (
+      Math.abs(a.x - b.x) <= EPS &&
+      Math.abs(pt.x - a.x) <= EPS &&
+      pt.y >= Math.min(a.y, b.y) - EPS &&
+      pt.y <= Math.max(a.y, b.y) + EPS
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Expand leaf node dimensions to respect `elk.nodeSize.minimum`, `node.labels`, and `port.labels`. */
+function computeEffectiveLeafSize(
+  child: ElkCompatNode,
+  rootMinSize?: { width: number; height: number },
+): { width: number; height: number } {
+  let width = child.width ?? 120;
+  let height = child.height ?? 48;
+
+  const minSize =
+    parseElkMinSize(child.layoutOptions?.["elk.nodeSize.minimum"]) ??
+    parseElkMinSize(child.layoutOptions?.["nodeSize.minimum"]) ??
+    rootMinSize;
+  if (minSize) {
+    if (minSize.width > width) width = minSize.width;
+    if (minSize.height > height) height = minSize.height;
+  }
+
+  if (child.labels && child.labels.length > 0) {
+    let maxLabelW = 0;
+    let sumLabelH = 0;
+    for (const lbl of child.labels) {
+      const lw = lbl.width ?? (lbl.text ? lbl.text.length * 7 : 0);
+      const lh = lbl.height ?? (lbl.text ? 16 : 0);
+      if (lw > maxLabelW) maxLabelW = lw;
+      sumLabelH += lh;
+    }
+    if (maxLabelW > 0) width = Math.max(width, maxLabelW + 16);
+    if (sumLabelH > 0) height = Math.max(height, sumLabelH + 12);
+  }
+
+  if (child.ports && child.ports.length > 0) {
+    let northSouthW = 0;
+    let eastWestH = 0;
+    for (const p of child.ports) {
+      if (!p.labels || p.labels.length === 0) continue;
+      const side = mapElkPortSide(p.layoutOptions?.["elk.port.side"]);
+      let pw = 0;
+      let ph = 0;
+      for (const lbl of p.labels) {
+        pw = Math.max(pw, lbl.width ?? 0);
+        ph += lbl.height ?? 0;
+      }
+      if (side === "north" || side === "south") {
+        northSouthW += pw + 8;
+      } else {
+        eastWestH += ph + 6;
+      }
+    }
+    if (northSouthW > width) width = northSouthW;
+    if (eastWestH > height) height = eastWestH;
+  }
+
+  return { width, height };
+}
+
 /**
- * Pure translation from an ELK-shaped root graph JSON (including 1-level compound
- * group containers with nested `children`) into a flat `OrthelGraph` plus index tables.
+ * Pure translation from an ELK-shaped root graph JSON (including multi-level compound
+ * group containers with nested `children`, hyperedges, asymmetric padding, and labels)
+ * into a flat `OrthelGraph` plus index tables.
  */
 export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
   const nodeIndexById = new Map<string, number>();
@@ -80,29 +179,57 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
   const allRawEdges: ElkCompatEdge[] = [];
   let nextGroupId = 1;
 
+  const options = mapElkOptions(root.layoutOptions);
+  const warnings = collectUnsupportedElkOptions(root.layoutOptions, `root(${root.id})`);
+  const rootMinSize =
+    parseElkMinSize(root.layoutOptions?.["elk.nodeSize.minimum"]) ??
+    parseElkMinSize(root.layoutOptions?.["nodeSize.minimum"]);
+
   const firstLeafByContainerId = new Map<string, number>();
 
   const registerLeaf = (child: ElkCompatNode, groupId?: number): number => {
     const nodeIndex = nodes.length;
     nodeIndexById.set(child.id, nodeIndex);
+    const { width, height } = computeEffectiveLeafSize(child, rootMinSize);
     nodes.push({
       id: nodeIndex,
-      width: child.width ?? 120,
-      height: child.height ?? 48,
+      width,
+      height,
       ...(groupId !== undefined ? { groupId } : {}),
       portConstraint: mapElkPortConstraint(child.layoutOptions?.["elk.portConstraints"]),
     });
 
     if (child.ports) {
-      for (let p = 0; p < child.ports.length; p++) {
-        const cp = child.ports[p]!;
+      // ELK spec: `elk.port.index` increases clockwise around the node perimeter
+      // (NORTH: left->right, EAST: top->bottom, SOUTH: right->left, WEST: bottom->top).
+      // Orthel native `order` increases along screen axes (left->right, top->bottom),
+      // so SOUTH and WEST indices are reversed within each side.
+      const rawPorts = child.ports.map((cp, p) => ({
+        cp,
+        side: mapElkPortSide(cp.layoutOptions?.["elk.port.side"]),
+        rawOrder: parseNumericOption(cp.layoutOptions, "elk.port.index") ?? p,
+      }));
+      const maxByReversedSide = new Map<"south" | "west", number>();
+      for (const item of rawPorts) {
+        if (item.side === "south" || item.side === "west") {
+          const cur = maxByReversedSide.get(item.side);
+          if (cur === undefined || item.rawOrder > cur) {
+            maxByReversedSide.set(item.side, item.rawOrder);
+          }
+        }
+      }
+      for (const { cp, side, rawOrder } of rawPorts) {
+        const order =
+          side === "south" || side === "west"
+            ? Math.max(0, (maxByReversedSide.get(side) ?? rawOrder) - rawOrder)
+            : rawOrder;
         const portIndex = ports.length;
         portIndexById.set(cp.id, { nodeIndex, portIndex });
         ports.push({
           id: portIndex,
           nodeIndex,
-          side: mapElkPortSide(cp.layoutOptions?.["elk.port.side"]),
-          order: parseNumericOption(cp.layoutOptions, "elk.port.index") ?? p,
+          side,
+          order,
           offsetX: cp.x ?? 0,
           offsetY: cp.y ?? 0,
         });
@@ -111,7 +238,10 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
     return nodeIndex;
   };
 
-  const visitChildren = (children: readonly ElkCompatNode[], parentGroup?: number): number | undefined => {
+  const visitChildren = (
+    children: readonly ElkCompatNode[],
+    parentGroup?: number,
+  ): number | undefined => {
     let firstLeaf: number | undefined;
     for (const child of children) {
       if (child.children && child.children.length > 0) {
@@ -121,6 +251,17 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
           id: gid,
           ...(parentGroup !== undefined ? { parentGroup } : {}),
         });
+        const containerPad = parseElkPaddingDetails(
+          child.layoutOptions?.["elk.padding"] ?? child.layoutOptions?.["padding"],
+        );
+        if (containerPad !== undefined) {
+          if (options.groupPadding === undefined) {
+            options.groupPadding = containerPad.uniform;
+          }
+          if (containerPad.top !== undefined && options.groupPaddingTop === undefined) {
+            options.groupPaddingTop = containerPad.top;
+          }
+        }
         const nestedFirst = visitChildren(child.children, gid);
         if (nestedFirst !== undefined) {
           firstLeafByContainerId.set(child.id, nestedFirst);
@@ -146,41 +287,122 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
   const edges: OrthelEdge[] = [];
   const edgeOriginalIndices: number[] = [];
   const edgeContainerEndpoints = new Map<number, { srcGroupId?: number; tgtGroupId?: number }>();
+  const hyperedges = new Map<number, HyperedgeBinding>();
+
+  const resolveEndpoint = (
+    epId: string,
+  ): { nodeIndex: number; portIndex?: number; groupId?: number } | undefined => {
+    const port = portIndexById.get(epId);
+    const groupId = groupIdByContainerId.get(epId);
+    const nodeIndex =
+      port?.nodeIndex ?? nodeIndexById.get(epId) ?? firstLeafByContainerId.get(epId);
+    if (nodeIndex === undefined) return undefined;
+    return {
+      nodeIndex,
+      ...(port ? { portIndex: port.portIndex } : {}),
+      ...(groupId !== undefined ? { groupId } : {}),
+    };
+  };
 
   for (let i = 0; i < allRawEdges.length; i++) {
     const edge = allRawEdges[i]!;
-    const srcId = edge.sources[0];
-    const tgtId = edge.targets[0];
-    if (!srcId || !tgtId) continue;
-
-    const srcPort = portIndexById.get(srcId);
-    const tgtPort = portIndexById.get(tgtId);
-    const srcGroupId = groupIdByContainerId.get(srcId);
-    const tgtGroupId = groupIdByContainerId.get(tgtId);
-    const sourceNode =
-      srcPort?.nodeIndex ?? nodeIndexById.get(srcId) ?? firstLeafByContainerId.get(srcId);
-    const targetNode =
-      tgtPort?.nodeIndex ?? nodeIndexById.get(tgtId) ?? firstLeafByContainerId.get(tgtId);
-    if (sourceNode === undefined || targetNode === undefined) continue;
-
-    if (srcGroupId !== undefined || tgtGroupId !== undefined) {
-      edgeContainerEndpoints.set(i, {
-        ...(srcGroupId !== undefined ? { srcGroupId } : {}),
-        ...(tgtGroupId !== undefined ? { tgtGroupId } : {}),
-      });
-    }
-
     const firstLabel = edge.labels?.[0];
     const labelWidth = firstLabel?.width;
     const labelHeight = firstLabel?.height;
+    const labelPlacement = mapElkLabelPlacement(
+      firstLabel?.layoutOptions?.["elk.edgeLabels.placement"] ??
+        firstLabel?.layoutOptions?.["edgeLabels.placement"] ??
+        edge.layoutOptions?.["elk.edgeLabels.placement"],
+    );
+    const labelFields = {
+      ...(labelWidth && labelHeight ? { labelWidth, labelHeight } : {}),
+      ...(labelPlacement !== "center" ? { labelPlacement } : {}),
+    };
+
+    const resolvedSources = edge.sources
+      .map(resolveEndpoint)
+      .filter((x): x is NonNullable<typeof x> => x !== undefined);
+    const resolvedTargets = edge.targets
+      .map(resolveEndpoint)
+      .filter((x): x is NonNullable<typeof x> => x !== undefined);
+
+    if (resolvedSources.length === 0 || resolvedTargets.length === 0) continue;
+
+    // Hyperedge (`sources.length > 1 || targets.length > 1`): synthesize a 0x0 virtual junction node.
+    if (resolvedSources.length > 1 || resolvedTargets.length > 1) {
+      const allEpNodes = [
+        ...resolvedSources.map((s) => nodes[s.nodeIndex]!),
+        ...resolvedTargets.map((t) => nodes[t.nodeIndex]!),
+      ];
+      const firstGid = allEpNodes[0]?.groupId;
+      const sharedGroupId =
+        firstGid !== undefined && allEpNodes.every((n) => n.groupId === firstGid)
+          ? firstGid
+          : undefined;
+
+      const junctionNodeIndex = nodes.length;
+      nodes.push({
+        id: junctionNodeIndex,
+        width: 0,
+        height: 0,
+        ...(sharedGroupId !== undefined ? { groupId: sharedGroupId } : {}),
+        portConstraint: "free",
+      });
+
+      const branchEdgeIndices: number[] = [];
+      for (const src of resolvedSources) {
+        const edgeIdx = edges.length;
+        if (src.groupId !== undefined) {
+          edgeContainerEndpoints.set(edgeIdx, { srcGroupId: src.groupId });
+        }
+        edges.push({
+          id: edgeIdx,
+          sourceNode: src.nodeIndex,
+          ...(src.portIndex !== undefined ? { sourcePort: src.portIndex } : {}),
+          targetNode: junctionNodeIndex,
+        });
+        edgeOriginalIndices.push(i);
+        branchEdgeIndices.push(edgeIdx);
+      }
+
+      for (let tIdx = 0; tIdx < resolvedTargets.length; tIdx++) {
+        const tgt = resolvedTargets[tIdx]!;
+        const edgeIdx = edges.length;
+        if (tgt.groupId !== undefined) {
+          edgeContainerEndpoints.set(edgeIdx, { tgtGroupId: tgt.groupId });
+        }
+        edges.push({
+          id: edgeIdx,
+          sourceNode: junctionNodeIndex,
+          targetNode: tgt.nodeIndex,
+          ...(tgt.portIndex !== undefined ? { targetPort: tgt.portIndex } : {}),
+          ...(tIdx === 0 ? labelFields : {}),
+        });
+        edgeOriginalIndices.push(i);
+        branchEdgeIndices.push(edgeIdx);
+      }
+
+      hyperedges.set(i, { junctionNodeIndex, branchEdgeIndices });
+      continue;
+    }
+
+    const src = resolvedSources[0]!;
+    const tgt = resolvedTargets[0]!;
+    const edgeIdx = edges.length;
+    if (src.groupId !== undefined || tgt.groupId !== undefined) {
+      edgeContainerEndpoints.set(edgeIdx, {
+        ...(src.groupId !== undefined ? { srcGroupId: src.groupId } : {}),
+        ...(tgt.groupId !== undefined ? { tgtGroupId: tgt.groupId } : {}),
+      });
+    }
 
     edges.push({
-      id: i,
-      sourceNode,
-      ...(srcPort ? { sourcePort: srcPort.portIndex } : {}),
-      targetNode,
-      ...(tgtPort ? { targetPort: tgtPort.portIndex } : {}),
-      ...(labelWidth && labelHeight ? { labelWidth, labelHeight } : {}),
+      id: edgeIdx,
+      sourceNode: src.nodeIndex,
+      ...(src.portIndex !== undefined ? { sourcePort: src.portIndex } : {}),
+      targetNode: tgt.nodeIndex,
+      ...(tgt.portIndex !== undefined ? { targetPort: tgt.portIndex } : {}),
+      ...labelFields,
     });
     edgeOriginalIndices.push(i);
   }
@@ -194,19 +416,22 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
       edges,
       ...(hasHierarchy ? { groups } : {}),
     },
-    options: mapElkOptions(root.layoutOptions),
+    options,
+    warnings,
     nodeIndexById,
     groupIdByContainerId,
     portIndexById,
     allRawEdges,
     edgeOriginalIndices,
     edgeContainerEndpoints,
+    hyperedges,
   };
 }
 
 /**
  * Project an `OrthelResult` back onto the original ELK root graph shape,
- * including compound group container bounding boxes and relative child coordinates.
+ * including compound group container bounding boxes, relative child coordinates,
+ * hyperedge sections, and junction points.
  */
 export function applyElkResult(
   root: ElkCompatNode,
@@ -215,25 +440,68 @@ export function applyElkResult(
 ): ElkCompatNode {
   const groupBoundsById = new Map(result.groups.map((g) => [g.groupId, g]));
 
-  const routeByEdgeRef = new Map<
-    ElkCompatEdge,
-    { route: (typeof result.edges)[number]; origIdx: number }
-  >();
+  // Collect all Orthel edge indices corresponding to each raw ElkCompatEdge.
+  const rawIdxByEdgeRef = new Map<ElkCompatEdge, number>();
+  for (let i = 0; i < translation.allRawEdges.length; i++) {
+    rawIdxByEdgeRef.set(translation.allRawEdges[i]!, i);
+  }
+  const orthelIndicesByRawIdx = new Map<number, number[]>();
   for (let i = 0; i < translation.edgeOriginalIndices.length; i++) {
-    const origIdx = translation.edgeOriginalIndices[i]!;
-    const rawEdge = translation.allRawEdges[origIdx];
-    const route = result.edges[i];
-    if (rawEdge && route) {
-      routeByEdgeRef.set(rawEdge, { route, origIdx });
+    const rawIdx = translation.edgeOriginalIndices[i]!;
+    let list = orthelIndicesByRawIdx.get(rawIdx);
+    if (!list) {
+      list = [];
+      orthelIndicesByRawIdx.set(rawIdx, list);
+    }
+    list.push(i);
+  }
+
+  // Precompute co-sourced / co-targeted trunk junction points for regular edges.
+  const junctionsByOrthelIdx = new Map<number, Point[]>();
+  const bundleByKey = new Map<string, number[]>();
+  for (let i = 0; i < translation.graph.edges.length; i++) {
+    const rawIdx = translation.edgeOriginalIndices[i]!;
+    if (translation.hyperedges.has(rawIdx)) continue;
+    const e = translation.graph.edges[i]!;
+    const sk = `s:${e.sourceNode}:${e.sourcePort ?? -1}`;
+    const tk = `t:${e.targetNode}:${e.targetPort ?? -1}`;
+    for (const k of [sk, tk]) {
+      let arr = bundleByKey.get(k);
+      if (!arr) {
+        arr = [];
+        bundleByKey.set(k, arr);
+      }
+      arr.push(i);
+    }
+  }
+  for (const indices of bundleByKey.values()) {
+    if (indices.length < 2) continue;
+    const routes = indices
+      .map((idx) => result.edges[idx])
+      .filter((r): r is NonNullable<typeof r> => r !== undefined);
+    const jpts = extractJunctionPoints(routes);
+    if (jpts.length === 0) continue;
+    for (const idx of indices) {
+      const route = result.edges[idx];
+      if (!route) continue;
+      for (const jp of jpts) {
+        if (pointOnPolyline(jp, route.points)) {
+          let list = junctionsByOrthelIdx.get(idx);
+          if (!list) {
+            list = [];
+            junctionsByOrthelIdx.set(idx, list);
+          }
+          if (!list.some((p) => Math.abs(p.x - jp.x) < 0.5 && Math.abs(p.y - jp.y) < 0.5)) {
+            list.push(jp);
+          }
+        }
+      }
     }
   }
 
-  const mapEdge = (edge: ElkCompatEdge, offsetX = 0, offsetY = 0): ElkCompatEdge => {
-    const entry = routeByEdgeRef.get(edge);
-    if (!entry || entry.route.points.length < 2) return edge;
-    const { route, origIdx } = entry;
-    let worldPts = route.points;
-    const containerEp = translation.edgeContainerEndpoints.get(origIdx);
+  const clipWorldPts = (orthelIdx: number, pts: readonly Point[]): Point[] => {
+    let worldPts: Point[] = pts.map((p) => ({ ...p }));
+    const containerEp = translation.edgeContainerEndpoints.get(orthelIdx);
     if (containerEp?.srcGroupId !== undefined) {
       const box = groupBoundsById.get(containerEp.srcGroupId);
       if (box) worldPts = clipPolylineToBoxBorder(worldPts, true, box);
@@ -242,7 +510,62 @@ export function applyElkResult(
       const box = groupBoundsById.get(containerEp.tgtGroupId);
       if (box) worldPts = clipPolylineToBoxBorder(worldPts, false, box);
     }
-    const pts = worldPts.map((p) => ({ x: p.x - offsetX, y: p.y - offsetY }));
+    return worldPts;
+  };
+
+  const mapEdge = (edge: ElkCompatEdge, offsetX = 0, offsetY = 0): ElkCompatEdge => {
+    const rawIdx = rawIdxByEdgeRef.get(edge);
+    if (rawIdx === undefined) return edge;
+
+    const hyper = translation.hyperedges.get(rawIdx);
+    if (hyper) {
+      const sections: ElkCompatSection[] = [];
+      let labelPos: Point | undefined;
+      for (let s = 0; s < hyper.branchEdgeIndices.length; s++) {
+        const orthelIdx = hyper.branchEdgeIndices[s]!;
+        const route = result.edges[orthelIdx];
+        if (!route || route.points.length < 2) continue;
+        if (!labelPos && route.labelPos) labelPos = route.labelPos;
+        const pts = clipWorldPts(orthelIdx, route.points).map((p) => ({
+          x: p.x - offsetX,
+          y: p.y - offsetY,
+        }));
+        const bendPoints = pts.slice(1, -1);
+        sections.push({
+          id: `${edge.id}_s${s}`,
+          startPoint: pts[0]!,
+          endPoint: pts[pts.length - 1]!,
+          ...(bendPoints.length > 0 ? { bendPoints } : {}),
+        });
+      }
+      const jNode = result.nodes[hyper.junctionNodeIndex];
+      const junctionPoints = jNode
+        ? [{ x: jNode.x + jNode.width * 0.5 - offsetX, y: jNode.y + jNode.height * 0.5 - offsetY }]
+        : undefined;
+      const outLabels =
+        edge.labels && edge.labels.length > 0 && labelPos
+          ? edge.labels.map((lbl, i) =>
+              i === 0 ? { ...lbl, x: labelPos!.x - offsetX, y: labelPos!.y - offsetY } : lbl,
+            )
+          : edge.labels;
+      return {
+        ...edge,
+        sections,
+        ...(junctionPoints ? { junctionPoints } : {}),
+        ...(outLabels ? { labels: outLabels } : {}),
+      };
+    }
+
+    const orthelIndices = orthelIndicesByRawIdx.get(rawIdx);
+    const orthelIdx = orthelIndices?.[0];
+    if (orthelIdx === undefined) return edge;
+    const route = result.edges[orthelIdx];
+    if (!route || route.points.length < 2) return edge;
+
+    const pts = clipWorldPts(orthelIdx, route.points).map((p) => ({
+      x: p.x - offsetX,
+      y: p.y - offsetY,
+    }));
     const startPoint = pts[0]!;
     const endPoint = pts[pts.length - 1]!;
     const bendPoints = pts.slice(1, -1);
@@ -258,6 +581,12 @@ export function applyElkResult(
               : lbl,
           )
         : edge.labels;
+    const rawJpts = junctionsByOrthelIdx.get(orthelIdx);
+    const junctionPoints =
+      rawJpts && rawJpts.length > 0
+        ? rawJpts.map((jp) => ({ x: jp.x - offsetX, y: jp.y - offsetY }))
+        : undefined;
+
     return {
       ...edge,
       sections: [
@@ -268,6 +597,7 @@ export function applyElkResult(
           ...(bendPoints.length > 0 ? { bendPoints } : {}),
         },
       ],
+      ...(junctionPoints ? { junctionPoints } : {}),
       ...(outLabels ? { labels: outLabels } : {}),
     };
   };
@@ -312,7 +642,6 @@ export function applyElkResult(
   };
 
   const outChildren: ElkCompatNode[] = (root.children ?? []).map((child) => mapNode(child));
-
   const outEdges = (root.edges ?? []).map((edge) => mapEdge(edge));
 
   return {
@@ -326,7 +655,7 @@ export function applyElkResult(
 
 /**
  * Drop-in synchronous layout helper accepting an ELK-shaped root graph JSON and returning
- * positioned nodes, ports, compound containers, and orthogonal edge sections.
+ * positioned nodes, ports, compound containers, hyperedges, and orthogonal edge sections.
  */
 export function layoutElkCompat(runner: LayoutRunner, root: ElkCompatNode): ElkCompatNode {
   const translation = fromElkGraph(root);

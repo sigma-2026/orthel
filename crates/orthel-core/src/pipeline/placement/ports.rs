@@ -10,7 +10,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::index::sort::sort_by;
+use crate::index::sort::sort_usize_by;
 use crate::model::{Direction, Graph, NodePlacement, PortConstraint, PortPlacement, PortSide};
 
 /// Resolve boundary sides and compute world anchor coordinates for every port.
@@ -24,11 +24,12 @@ pub(crate) fn place_ports(
         return Vec::new();
     }
 
-    // Collect connected neighbor centers per port for `Free` and `FixedSide` optimization.
-    let neighbor_centers = compute_port_neighbor_centers(graph, placed_nodes);
+    let nbr = compute_port_neighbor_centers(graph, placed_nodes);
+    let nbr_center = |idx: usize| -> Option<(f32, f32)> {
+        (nbr[idx][2] > 0.0).then_some((nbr[idx][0], nbr[idx][1]))
+    };
 
     let mut side_buckets: Vec<Vec<usize>> = vec![Vec::new(); graph.nodes.len() * 5];
-    let mut resolved_sides = vec![PortSide::Auto; port_count];
 
     for (idx, port) in graph.ports.iter().enumerate() {
         let node_model = &graph.nodes[port.node_index as usize];
@@ -37,14 +38,12 @@ pub(crate) fn place_ports(
             port.side,
             node_model.port_constraint,
             owner,
-            neighbor_centers[idx],
+            nbr_center(idx),
             direction,
         );
-        resolved_sides[idx] = side;
         side_buckets[(port.node_index as usize) * 5 + (side as usize)].push(idx);
     }
 
-    // Sort each `(node, side)` bucket according to the owning node's `PortConstraint`.
     let mut result = vec![
         PortPlacement {
             id: 0,
@@ -67,10 +66,10 @@ pub(crate) fn place_ports(
         let constraint = node_model.port_constraint;
 
         let by_score = matches!(constraint, PortConstraint::Free | PortConstraint::FixedSide);
-        sort_by(bucket, |&a, &b| {
+        sort_usize_by(bucket, &mut |a, b| {
             let ord = if by_score {
-                let ca = target_axis_score(side, neighbor_centers[a], graph.ports[a].order);
-                let cb = target_axis_score(side, neighbor_centers[b], graph.ports[b].order);
+                let ca = target_axis_score(side, nbr_center(a), graph.ports[a].order);
+                let cb = target_axis_score(side, nbr_center(b), graph.ports[b].order);
                 crate::geom::math::cmp_f32(ca, cb)
             } else {
                 core::cmp::Ordering::Equal
@@ -82,19 +81,29 @@ pub(crate) fn place_ports(
         let count = bucket.len() as f32;
         for (slot, &port_idx) in bucket.iter().enumerate() {
             let port = &graph.ports[port_idx];
-            let resolved = resolved_sides[port_idx];
             let t = ((slot as f32) + 1.0) / (count + 1.0);
 
             let (x, y) = if constraint == PortConstraint::FixedPosition {
                 (np.x + port.offset_x, np.y + port.offset_y)
+            } else if constraint == PortConstraint::FixedRatio {
+                let raw_ratio = if matches!(side, PortSide::East | PortSide::West) {
+                    if port.offset_y != 0.0 || port.offset_x == 0.0 || port.offset_x >= 1.0 {
+                        port.offset_y
+                    } else {
+                        port.offset_x
+                    }
+                } else {
+                    port.offset_x
+                };
+                boundary_point(np, side, crate::geom::math::clamp_f32(raw_ratio, 0.0, 1.0))
             } else {
-                boundary_point(np, resolved, t)
+                boundary_point(np, side, t)
             };
 
             result[port_idx] = PortPlacement {
                 id: port.id,
                 node_index: port.node_index,
-                side: resolved,
+                side,
                 x,
                 y,
             };
@@ -104,52 +113,30 @@ pub(crate) fn place_ports(
     result
 }
 
-/// Compute average `(cx, cy)` of remote endpoint nodes connected to each port.
-fn compute_port_neighbor_centers(
-    graph: &Graph,
-    placed_nodes: &[NodePlacement],
-) -> Vec<Option<(f32, f32)>> {
-    let mut sum_x = vec![0.0_f32; graph.ports.len()];
-    let mut sum_y = vec![0.0_f32; graph.ports.len()];
-    let mut counts = vec![0_u32; graph.ports.len()];
-
+/// Compute average `(cx, cy, count)` of remote endpoint nodes connected to each port.
+fn compute_port_neighbor_centers(graph: &Graph, placed_nodes: &[NodePlacement]) -> Vec<[f32; 3]> {
+    let mut acc = vec![[0.0_f32; 3]; graph.ports.len()];
     for edge in &graph.edges {
-        let src_node = &placed_nodes[edge.source_node as usize];
-        let tgt_node = &placed_nodes[edge.target_node as usize];
-        let src_c = (
-            src_node.x + src_node.width * 0.5,
-            src_node.y + src_node.height * 0.5,
-        );
-        let tgt_c = (
-            tgt_node.x + tgt_node.width * 0.5,
-            tgt_node.y + tgt_node.height * 0.5,
-        );
-
-        if let Some(sp) = edge.source_port {
-            let idx = sp as usize;
-            sum_x[idx] += tgt_c.0;
-            sum_y[idx] += tgt_c.1;
-            counts[idx] += 1;
-        }
-        if let Some(tp) = edge.target_port {
-            let idx = tp as usize;
-            sum_x[idx] += src_c.0;
-            sum_y[idx] += src_c.1;
-            counts[idx] += 1;
+        for (p_opt, other_idx) in [
+            (edge.source_port, edge.target_node),
+            (edge.target_port, edge.source_node),
+        ] {
+            if let Some(pid) = p_opt {
+                let a = &mut acc[pid as usize];
+                let other = &placed_nodes[other_idx as usize];
+                a[0] += other.x + other.width * 0.5;
+                a[1] += other.y + other.height * 0.5;
+                a[2] += 1.0;
+            }
         }
     }
-
-    counts
-        .into_iter()
-        .enumerate()
-        .map(|(i, c)| {
-            if c == 0 {
-                None
-            } else {
-                Some((sum_x[i] / (c as f32), sum_y[i] / (c as f32)))
-            }
-        })
-        .collect()
+    for a in &mut acc {
+        if a[2] > 0.0 {
+            a[0] /= a[2];
+            a[1] /= a[2];
+        }
+    }
+    acc
 }
 
 fn resolve_port_side(
@@ -187,12 +174,7 @@ fn resolve_port_side(
         return declared;
     }
 
-    match direction {
-        Direction::Right => PortSide::East,
-        Direction::Left => PortSide::West,
-        Direction::Down => PortSide::South,
-        Direction::Up => PortSide::North,
-    }
+    crate::pipeline::routing::geometry::default_source_side(direction, false)
 }
 
 fn target_axis_score(
@@ -209,8 +191,8 @@ fn target_axis_score(
     }
 }
 
-#[inline]
-fn boundary_point(np: &NodePlacement, side: PortSide, t: f32) -> (f32, f32) {
+#[inline(never)]
+pub(crate) fn boundary_point(np: &NodePlacement, side: PortSide, t: f32) -> (f32, f32) {
     match side {
         PortSide::North => (np.x + np.width * t, np.y),
         PortSide::South => (np.x + np.width * t, np.y + np.height),

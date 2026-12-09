@@ -4,7 +4,7 @@ import {
   type LayoutRunner,
   type PreviousLayout,
 } from "orthel";
-import { applyFlowResult, buildFlowGraph } from "./adapter.js";
+import { applyFlowResult, buildFlowGraph, toOrthelOptions } from "./adapter.js";
 import { StableIdRegistry } from "./id-registry.js";
 import type {
   FlowEdgeLike,
@@ -20,11 +20,13 @@ import type {
  */
 export class FlowLayoutSession {
   readonly #runner: LayoutRunner;
+  readonly #defaultOptions: FlowLayoutOptions;
   readonly #idRegistry = new StableIdRegistry();
   #lastSnapshot: PreviousLayout | undefined;
 
-  constructor(runner: LayoutRunner) {
+  constructor(runner: LayoutRunner, defaultOptions: FlowLayoutOptions = {}) {
     this.#runner = runner;
+    this.#defaultOptions = defaultOptions;
   }
 
   /** Reset stored Mental-Map history (e.g., when loading a brand-new document). */
@@ -44,19 +46,20 @@ export class FlowLayoutSession {
     flowEdges: readonly E[],
     options: FlowLayoutOptions = {},
   ): FlowLayoutOutput<N, E> {
+    const merged: FlowLayoutOptions = { ...this.#defaultOptions, ...options };
     const translation = buildFlowGraph(
       flowNodes,
       flowEdges,
       this.#idRegistry,
       this.#lastSnapshot,
-      options,
+      merged,
     );
 
-    const result = this.#runner.layout(translation.graph, options);
+    const result = this.#runner.layout(translation.graph, toOrthelOptions(merged));
     const snapshot = toPreviousLayout(result);
     this.#lastSnapshot = snapshot;
 
-    const { nodes, edges } = applyFlowResult(flowNodes, flowEdges, result, translation, options);
+    const { nodes, edges } = applyFlowResult(flowNodes, flowEdges, result, translation, merged);
     return { nodes, edges, result, snapshot };
   }
 }
@@ -67,20 +70,29 @@ export class FlowLayoutSession {
  */
 export class AsyncFlowLayoutSession {
   readonly #runner: AsyncLayoutRunner;
+  readonly #defaultOptions: FlowLayoutOptions;
   readonly #idRegistry = new StableIdRegistry();
   #lastSnapshot: PreviousLayout | undefined;
+  #lastOutput: FlowLayoutOutput<FlowNodeLike, FlowEdgeLike> | undefined;
+  #requestSeq = 0;
+  #latestAppliedSeq = 0;
 
-  constructor(runner: AsyncLayoutRunner) {
+  constructor(runner: AsyncLayoutRunner, defaultOptions: FlowLayoutOptions = {}) {
     this.#runner = runner;
+    this.#defaultOptions = defaultOptions;
   }
 
   reset(): void {
     this.#lastSnapshot = undefined;
+    this.#lastOutput = undefined;
+    this.#latestAppliedSeq = ++this.#requestSeq;
   }
 
   resetAll(): void {
     this.#lastSnapshot = undefined;
+    this.#lastOutput = undefined;
     this.#idRegistry.clear();
+    this.#latestAppliedSeq = ++this.#requestSeq;
   }
 
   async layout<N extends FlowNodeLike, E extends FlowEdgeLike>(
@@ -88,19 +100,28 @@ export class AsyncFlowLayoutSession {
     flowEdges: readonly E[],
     options: FlowLayoutOptions = {},
   ): Promise<FlowLayoutOutput<N, E>> {
+    const seq = ++this.#requestSeq;
+    const merged: FlowLayoutOptions = { ...this.#defaultOptions, ...options };
     const translation = buildFlowGraph(
       flowNodes,
       flowEdges,
       this.#idRegistry,
       this.#lastSnapshot,
-      options,
+      merged,
     );
 
-    const result = await this.#runner.layout(translation.graph, options);
+    const result = await this.#runner.layout(translation.graph, toOrthelOptions(merged));
+    if (seq < this.#latestAppliedSeq && this.#lastOutput) {
+      return this.#lastOutput as FlowLayoutOutput<N, E>;
+    }
+
     const snapshot = toPreviousLayout(result);
+    this.#latestAppliedSeq = seq;
     this.#lastSnapshot = snapshot;
 
-    const { nodes, edges } = applyFlowResult(flowNodes, flowEdges, result, translation, options);
-    return { nodes, edges, result, snapshot };
+    const { nodes, edges } = applyFlowResult(flowNodes, flowEdges, result, translation, merged);
+    const out: FlowLayoutOutput<N, E> = { nodes, edges, result, snapshot };
+    this.#lastOutput = out as unknown as FlowLayoutOutput<FlowNodeLike, FlowEdgeLike>;
+    return out;
   }
 }

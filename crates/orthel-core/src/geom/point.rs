@@ -54,14 +54,4 @@ impl Rect {
             self.max_y = other.max_y;
         }
     }
-
-    /// Return a new rectangle expanded outward on all four sides by `pad`.
-    #[inline]
-    pub(crate) fn padded(self, pad: f32) -> (f32, f32, f32, f32) {
-        let x = self.min_x - pad;
-        let y = self.min_y - pad;
-        let width = (self.max_x - self.min_x) + pad * 2.0;
-        let height = (self.max_y - self.min_y) + pad * 2.0;
-        (x, y, width, height)
-    }
 }

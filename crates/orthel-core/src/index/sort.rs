@@ -34,6 +34,46 @@ where
     });
 }
 
+/// Build `[0, 1, ..., n - 1]` in one shared non-inlined function to avoid
+/// repeating `Range::collect()` monomorphization across call sites in WASM.
+#[inline(never)]
+pub(crate) fn iota(n: usize) -> alloc::vec::Vec<usize> {
+    let mut out = alloc::vec::Vec::with_capacity(n);
+    for i in 0..n {
+        out.push(i);
+    }
+    out
+}
+
+/// Deterministically sort a `usize` slice without duplicating swap/bounds-check code at every call site.
+#[inline(never)]
+pub(crate) fn sort_usize_by(slice: &mut [usize], cmp: &mut dyn FnMut(usize, usize) -> Ordering) {
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    sort_indexed(len, &mut |i, j, do_swap| {
+        if do_swap {
+            slice.swap(i, j);
+            Ordering::Equal
+        } else {
+            cmp(slice[i], slice[j])
+        }
+    });
+}
+
+/// Shared small-slice `f32` insertion sort to avoid duplicating sort loops across modules.
+#[inline(never)]
+pub(crate) fn sort_f32(vals: &mut [f32]) {
+    for i in 1..vals.len() {
+        let mut j = i;
+        while j > 0 && vals[j] < vals[j - 1] {
+            vals.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+}
+
 /// Deterministically sort `slice` using natural [`Ord`].
 #[inline]
 pub(crate) fn sort_ord<T: Ord>(slice: &mut [T]) {

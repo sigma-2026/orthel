@@ -1,4 +1,4 @@
-import type { Direction, PortConstraint, PortSide } from "./types.js";
+import type { Direction, LabelPlacement, PortConstraint, PortSide } from "./types.js";
 
 /**
  * `OTHL` v1 wire-format constants and discriminant tables.
@@ -14,6 +14,9 @@ export const FLAG_HAS_EDGE_LABELS = 1 << 2;
 export const FLAG_LONGEST_PATH_LAYERING = 1 << 3;
 export const FLAG_ALGO_TREE = 1 << 4;
 export const FLAG_ALGO_FORCE = 1 << 5;
+export const FLAG_HAS_EXT_OPTIONS = 1 << 6;
+export const FLAG_PRESERVE_MODEL_ORDER = 1 << 7;
+export const FLAG_HAS_EDGE_LABEL_PLACEMENTS = 1 << 8;
 
 export const RESP_EDGE_FLAG_REVERSED = 1 << 0;
 export const RESP_EDGE_FLAG_LABEL_POS = 1 << 1;
@@ -26,6 +29,8 @@ export const REQ_EDGE_BYTES = 20;
 export const REQ_PREV_NODE_BYTES = 20;
 export const REQ_GROUP_BYTES = 8;
 export const REQ_EDGE_LABEL_BYTES = 8;
+export const REQ_EXT_OPTIONS_BYTES = 8;
+export const REQ_EDGE_LABEL_PLACEMENT_BYTES = 4;
 
 export const RESP_HEADER_BYTES = 48;
 export const RESP_NODE_BYTES = 28;
@@ -76,6 +81,7 @@ export const PORT_CONSTRAINT_TO_U32: Readonly<Record<PortConstraint, number>> = 
   fixedSide: 1,
   fixedOrder: 2,
   fixedPosition: 3,
+  fixedRatio: 4,
 });
 
 export const U32_TO_PORT_CONSTRAINT: readonly PortConstraint[] = Object.freeze([
@@ -83,4 +89,17 @@ export const U32_TO_PORT_CONSTRAINT: readonly PortConstraint[] = Object.freeze([
   "fixedSide",
   "fixedOrder",
   "fixedPosition",
+  "fixedRatio",
+]);
+
+export const LABEL_PLACEMENT_TO_U32: Readonly<Record<LabelPlacement, number>> = Object.freeze({
+  center: 0,
+  head: 1,
+  tail: 2,
+});
+
+export const U32_TO_LABEL_PLACEMENT: readonly LabelPlacement[] = Object.freeze([
+  "center",
+  "head",
+  "tail",
 ]);

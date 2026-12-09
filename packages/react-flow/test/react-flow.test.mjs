@@ -200,3 +200,49 @@ test(
     }
   },
 );
+
+test(
+  "createReactFlowLayout, layoutReactFlow, dagre rankdir aliases, handle positions, and getOrthelEdgePath",
+  { skip: !fs.existsSync(WASM_PATH) },
+  async () => {
+    const { createReactFlowLayout, getOrthelEdgePath, layoutReactFlow } =
+      await import("@orthel/react-flow");
+
+    const layouter = await createReactFlowLayout(fs.readFileSync(WASM_PATH), {
+      direction: "LR",
+      stabilityWeight: 0.8,
+    });
+
+    const nodes = [
+      { id: "a", position: { x: 0, y: 0 }, width: 150, height: 50 },
+      { id: "b", position: { x: 0, y: 0 }, width: 150, height: 50 },
+    ];
+    const edges = [{ id: "e1", source: "a", target: "b", labelWidth: 40, labelHeight: 16 }];
+
+    const lr = layouter.layout(nodes, edges);
+    assert.ok(lr.nodes[0].position.x < lr.nodes[1].position.x);
+    assert.equal(lr.nodes[0].sourcePosition, "right");
+    assert.equal(lr.nodes[0].targetPosition, "left");
+
+    const edgeInfo = getOrthelEdgePath(lr.edges[0]);
+    assert.ok(edgeInfo !== null);
+    assert.ok(edgeInfo.path.startsWith("M "));
+    assert.ok(Number.isFinite(edgeInfo.labelX) && Number.isFinite(edgeInfo.labelY));
+    assert.equal(edgeInfo.wasReversed, false);
+    assert.equal(getOrthelEdgePath({ data: {} }), null);
+
+    // TB alias maps to vertical top-to-bottom layout with bottom/top handle positions
+    const tb = layoutReactFlow(layouter.engine, nodes, edges, { direction: "TB" });
+    assert.ok(tb.nodes[0].position.y < tb.nodes[1].position.y);
+    assert.equal(tb.nodes[0].sourcePosition, "bottom");
+    assert.equal(tb.nodes[0].targetPosition, "top");
+
+    // Passing assignHandlePositions: false preserves caller's existing handle positions untouched
+    const noHandles = layoutReactFlow(layouter.session, nodes, edges, {
+      direction: "RL",
+      assignHandlePositions: false,
+    });
+    assert.equal(noHandles.nodes[0].sourcePosition, undefined);
+    assert.ok(noHandles.nodes[0].position.x > noHandles.nodes[1].position.x);
+  },
+);

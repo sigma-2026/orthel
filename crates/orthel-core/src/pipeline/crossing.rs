@@ -11,10 +11,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::index::sort::{sort_by, sort_ord};
+use crate::index::sort::{sort_ord, sort_usize_by};
 use crate::index::Csr;
 
-use super::ir::{LayeredGraph, OrderedGraph, PipelineContext, SegmentEdge};
+use super::ir::{LayeredGraph, OrderedGraph, PipelineContext, SegmentEdge, WorkingEdge};
 use super::placement::groups::ancestor_at_depth;
 use super::traits::CrossingMinimizer;
 
@@ -42,10 +42,21 @@ impl CrossingMinimizer for BarycenterCrossingMinimizer {
         let real_count = layered.real_node_count;
         let total_count = layered.total_node_count;
 
+        let has_groups = ctx.graph.nodes.iter().any(|n| n.group_id.is_some());
         seed_initial_layer_order(ctx, real_count, &mut layered.layers);
+        if has_groups {
+            for layer in &mut layered.layers {
+                cohese_single_layer(ctx, real_count, layer);
+            }
+        }
 
-        let (incoming, outgoing) =
-            build_weighted_neighbors(ctx, real_count, total_count, &layered.segment_edges);
+        let (incoming, outgoing) = build_weighted_neighbors(
+            ctx,
+            real_count,
+            total_count,
+            &layered.acyclic.edges,
+            &layered.segment_edges,
+        );
         let mut pos_in_layer = vec![0_usize; total_count];
         refresh_all_positions(&layered.layers, &mut pos_in_layer);
 
@@ -58,140 +69,245 @@ impl CrossingMinimizer for BarycenterCrossingMinimizer {
         );
 
         let sweeps = ctx.options.crossing_sweeps.max(1);
-        for sweep in 0..sweeps {
-            if sweep % 2 == 0 {
-                for layer in layered.layers.iter_mut().skip(1) {
-                    sort_layer_by_barycenter(ctx, real_count, layer, &incoming, &pos_in_layer);
-                    refresh_single_layer(layer, &mut pos_in_layer);
-                }
-            } else {
-                for layer in layered.layers.iter_mut().rev().skip(1) {
-                    sort_layer_by_barycenter(ctx, real_count, layer, &outgoing, &pos_in_layer);
-                    refresh_single_layer(layer, &mut pos_in_layer);
-                }
-            }
+        run_crossing_schedule(
+            ctx,
+            real_count,
+            has_groups,
+            &mut layered,
+            &incoming,
+            &outgoing,
+            &mut pos_in_layer,
+            &mut best_layers,
+            &mut best_crossings,
+            sweeps,
+            false,
+            false,
+        );
 
-            if ctx.options.stability_weight < 0.9 {
-                transpose_pass(
+        // Multi-start UX refinement: when crossings remain and Mental-Map / model-order
+        // constraints allow, try median-heuristic sweeps (Gansner et al. 1993) and a
+        // reverse-seeded start to escape greedy barycenter local minima.
+        if best_crossings > 0
+            && !ctx.options.preserve_model_order
+            && ctx.options.stability_weight < 0.9
+            && total_count <= 450
+        {
+            layered.layers.clone_from(&best_layers);
+            refresh_all_positions(&layered.layers, &mut pos_in_layer);
+            run_crossing_schedule(
+                ctx,
+                real_count,
+                has_groups,
+                &mut layered,
+                &incoming,
+                &outgoing,
+                &mut pos_in_layer,
+                &mut best_layers,
+                &mut best_crossings,
+                sweeps,
+                true,
+                true,
+            );
+
+            if best_crossings > 0 && total_count <= 260 && ctx.mental_map.is_empty() {
+                seed_initial_layer_order(ctx, real_count, &mut layered.layers);
+                for layer in &mut layered.layers {
+                    layer.reverse();
+                    if has_groups {
+                        cohese_single_layer(ctx, real_count, layer);
+                    }
+                }
+                refresh_all_positions(&layered.layers, &mut pos_in_layer);
+                run_crossing_schedule(
                     ctx,
                     real_count,
-                    &mut layered.layers,
+                    has_groups,
+                    &mut layered,
                     &incoming,
                     &outgoing,
                     &mut pos_in_layer,
+                    &mut best_layers,
+                    &mut best_crossings,
+                    sweeps,
+                    true,
+                    false,
                 );
             }
+        }
 
-            let cur_crossings = count_all_crossings(
+        // Final global intra-layer Sifting refinement (Matuszewski et al. 1999):
+        // relocates each vertex to its exact global-minimum slot within its legal
+        // intra-layer block (escaping non-adjacent swap traps that transpose misses).
+        if best_crossings > 0
+            && !ctx.options.preserve_model_order
+            && (ctx.mental_map.is_empty() || ctx.options.stability_weight < 0.5)
+            && total_count <= 450
+        {
+            layered.layers.clone_from(&best_layers);
+            refresh_all_positions(&layered.layers, &mut pos_in_layer);
+            sifting_pass(
+                ctx,
+                real_count,
+                has_groups,
+                &mut layered.layers,
+                &incoming,
+                &outgoing,
+                &mut pos_in_layer,
+            );
+            let sifted = count_all_crossings(
                 &layered.segment_edges,
                 &layered.layer_of_node,
                 &layered.layers,
                 &pos_in_layer,
             );
-            if cur_crossings < best_crossings {
-                best_crossings = cur_crossings;
+            if sifted < best_crossings {
+                best_crossings = sifted;
                 best_layers.clone_from(&layered.layers);
-                if best_crossings == 0 {
-                    break;
-                }
             }
         }
 
         layered.layers = best_layers;
-        enforce_group_cohesion(ctx, real_count, &mut layered.layers);
-        refresh_all_positions(&layered.layers, &mut pos_in_layer);
-        let final_crossings = count_all_crossings(
+        OrderedGraph {
+            layered,
+            crossings: best_crossings,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn run_crossing_schedule(
+    ctx: &PipelineContext<'_>,
+    real_count: usize,
+    has_groups: bool,
+    layered: &mut LayeredGraph,
+    incoming: &WeightedAdj,
+    outgoing: &WeightedAdj,
+    pos_in_layer: &mut [usize],
+    best_layers: &mut [Vec<usize>],
+    best_crossings: &mut u32,
+    sweeps: u32,
+    use_median: bool,
+    start_backward: bool,
+) {
+    let layer_count = layered.layer_count();
+    for sweep in 0..sweeps {
+        let forward = (sweep % 2 == 0) ^ start_backward;
+        let nbrs = if forward { incoming } else { outgoing };
+        for step in 1..layer_count {
+            let l = if forward {
+                step
+            } else {
+                layer_count - 1 - step
+            };
+            let layer = &mut layered.layers[l];
+            sort_layer_by_heuristic(ctx, real_count, layer, nbrs, pos_in_layer, use_median);
+            if has_groups {
+                cohese_single_layer(ctx, real_count, layer);
+            }
+            refresh_single_layer(layer, pos_in_layer);
+        }
+
+        if ctx.options.stability_weight < 0.9 {
+            transpose_pass(
+                ctx,
+                real_count,
+                has_groups,
+                &mut layered.layers,
+                incoming,
+                outgoing,
+                pos_in_layer,
+            );
+        }
+
+        let cur_crossings = count_all_crossings(
             &layered.segment_edges,
             &layered.layer_of_node,
             &layered.layers,
-            &pos_in_layer,
+            pos_in_layer,
         );
-
-        OrderedGraph {
-            layered,
-            crossings: final_crossings,
+        if cur_crossings < *best_crossings {
+            *best_crossings = cur_crossings;
+            for (dst, src) in best_layers.iter_mut().zip(layered.layers.iter()) {
+                dst.clone_from(src);
+            }
+            if *best_crossings == 0 {
+                break;
+            }
         }
     }
 }
 
 /// Keep nodes sharing the same group (or nested ancestor group) contiguous within
-/// every layer so sibling and nested group bounding boxes never interleave or overlap.
-fn enforce_group_cohesion(ctx: &PipelineContext<'_>, real_count: usize, layers: &mut [Vec<usize>]) {
-    let has_groups = ctx.graph.nodes.iter().any(|n| n.group_id.is_some());
-    if !has_groups {
-        return;
+/// a single layer while preserving barycenter-sorted group and intra-group order.
+/// Layers whose real nodes all belong to a single group are left untouched so long-edge
+/// dummy waypoints can route cleanly between intra-group nodes without forced detours.
+#[inline(never)]
+fn group_at_depth(ctx: &PipelineContext<'_>, real_count: usize, v: usize, depth: usize) -> u32 {
+    if v >= real_count {
+        return u32::MAX;
     }
-
-    for layer in layers.iter_mut() {
-        if layer.len() <= 2 {
-            continue;
-        }
-        let snapshot = layer.clone();
-        layer.clear();
-        cluster_layer_at_depth(ctx, real_count, &snapshot, 0, layer);
-    }
+    ctx.graph.nodes[v]
+        .group_id
+        .and_then(|gid| ancestor_at_depth(&ctx.graph.groups, gid, depth))
+        .unwrap_or(u32::MAX)
 }
 
-fn cluster_layer_at_depth(
-    ctx: &PipelineContext<'_>,
-    real_count: usize,
-    items: &[usize],
-    depth: usize,
-    out: &mut Vec<usize>,
-) {
-    let mut c_gid: Vec<u32> = Vec::with_capacity(items.len()); // u32::MAX == None
-    let mut c_pos: Vec<f32> = Vec::with_capacity(items.len());
-    let mut c_key: Vec<u32> = Vec::with_capacity(items.len());
-    let mut c_members: Vec<Vec<usize>> = Vec::with_capacity(items.len());
-
-    for (pos, &v) in items.iter().enumerate() {
-        let gid = (v < real_count)
-            .then(|| ctx.graph.nodes[v].group_id)
-            .flatten()
-            .and_then(|g| ancestor_at_depth(&ctx.graph.groups, g, depth));
-        let key = vertex_sort_key(ctx, real_count, v);
-        if let Some(g) = gid {
-            if let Some(idx) = c_gid.iter().position(|&id| id == g) {
-                c_members[idx].push(v);
-                c_pos[idx] += pos as f32;
-                if key < c_key[idx] {
-                    c_key[idx] = key;
+#[inline(never)]
+fn cohese_single_layer(ctx: &PipelineContext<'_>, real_count: usize, layer: &mut [usize]) {
+    let n = layer.len();
+    if n <= 2 {
+        return;
+    }
+    let max_d = if ctx.graph.groups.is_empty() { 1 } else { 4 };
+    let mut keys = vec![u32::MAX; n];
+    let mut pos_avg = vec![0.0_f32; n];
+    for depth in 0..max_d {
+        let mut first = u32::MAX - 1;
+        let mut multi = false;
+        for (i, &v) in layer.iter().enumerate() {
+            let k = group_at_depth(ctx, real_count, v, depth);
+            keys[i] = k;
+            if v < real_count {
+                if first == u32::MAX - 1 {
+                    first = k;
+                } else if first != k {
+                    multi = true;
                 }
-                continue;
             }
         }
-        c_gid.push(gid.unwrap_or(u32::MAX));
-        c_pos.push(pos as f32);
-        c_key.push(key);
-        c_members.push(vec![v]);
-    }
-
-    for idx in 0..c_gid.len() {
-        c_pos[idx] /= c_members[idx].len() as f32;
-    }
-
-    let mut order: Vec<usize> = (0..c_gid.len()).collect();
-    sort_by(&mut order, |&a, &b| {
-        crate::geom::math::cmp_f32(c_pos[a], c_pos[b]).then_with(|| c_key[a].cmp(&c_key[b]))
-    });
-
-    let has_hierarchy = !ctx.graph.groups.is_empty();
-    for idx in order {
-        let members = &c_members[idx];
-        if has_hierarchy
-            && c_gid[idx] != u32::MAX
-            && members.len() > 1
-            && members.iter().any(|&v| {
-                v < real_count
-                    && ctx.graph.nodes[v]
-                        .group_id
-                        .and_then(|g| ancestor_at_depth(&ctx.graph.groups, g, depth + 1))
-                        .is_some()
-            })
-        {
-            cluster_layer_at_depth(ctx, real_count, members, depth + 1, out);
-        } else {
-            out.extend_from_slice(members);
+        if !multi {
+            continue;
+        }
+        for i in 0..n {
+            if keys[i] == u32::MAX {
+                pos_avg[i] = i as f32;
+            } else {
+                let (mut sum, mut cnt) = (0.0_f32, 0.0_f32);
+                for (j, &kj) in keys.iter().enumerate() {
+                    if kj == keys[i] {
+                        sum += j as f32;
+                        cnt += 1.0;
+                    }
+                }
+                pos_avg[i] = sum / cnt;
+            }
+        }
+        let mut ord: Vec<usize> = crate::index::sort::iota(n);
+        sort_usize_by(&mut ord, &mut |a, b| {
+            if depth > 0
+                && group_at_depth(ctx, real_count, layer[a], depth - 1)
+                    != group_at_depth(ctx, real_count, layer[b], depth - 1)
+            {
+                return a.cmp(&b);
+            }
+            crate::geom::math::cmp_f32(pos_avg[a], pos_avg[b])
+                .then_with(|| keys[a].cmp(&keys[b]))
+                .then_with(|| a.cmp(&b))
+        });
+        let snap = layer.to_vec();
+        for i in 0..n {
+            layer[i] = snap[ord[i]];
         }
     }
 }
@@ -209,24 +325,24 @@ fn seed_initial_layer_order(
     real_count: usize,
     layers: &mut [Vec<usize>],
 ) {
+    let preserve_model = ctx.options.preserve_model_order;
+    let mm_ord = |v: usize| -> u32 {
+        if v < real_count {
+            ctx.mental_map
+                .get(ctx.graph.nodes[v].id)
+                .map_or(u32::MAX, |p| p.order)
+        } else {
+            u32::MAX
+        }
+    };
     for layer in layers.iter_mut() {
-        sort_by(layer, |&a, &b| {
-            let pa = (a < real_count)
-                .then(|| ctx.mental_map.get(ctx.graph.nodes[a].id).map(|p| p.order))
-                .flatten();
-            let pb = (b < real_count)
-                .then(|| ctx.mental_map.get(ctx.graph.nodes[b].id).map(|p| p.order))
-                .flatten();
-            match (pa, pb) {
-                (Some(oa), Some(ob)) => oa.cmp(&ob).then_with(|| {
-                    vertex_sort_key(ctx, real_count, a).cmp(&vertex_sort_key(ctx, real_count, b))
-                }),
-                (Some(_), None) => core::cmp::Ordering::Less,
-                (None, Some(_)) => core::cmp::Ordering::Greater,
-                (None, None) => {
-                    vertex_sort_key(ctx, real_count, a).cmp(&vertex_sort_key(ctx, real_count, b))
-                }
+        sort_usize_by(layer, &mut |a, b| {
+            if preserve_model && a < real_count && b < real_count {
+                return a.cmp(&b);
             }
+            mm_ord(a).cmp(&mm_ord(b)).then_with(|| {
+                vertex_sort_key(ctx, real_count, a).cmp(&vertex_sort_key(ctx, real_count, b))
+            })
         });
     }
 }
@@ -237,6 +353,7 @@ fn build_weighted_neighbors(
     ctx: &PipelineContext<'_>,
     real_count: usize,
     total_count: usize,
+    working_edges: &[WorkingEdge],
     segments: &[SegmentEdge],
 ) -> (WeightedAdj, WeightedAdj) {
     let mut in_deg = vec![0_usize; total_count];
@@ -251,30 +368,32 @@ fn build_weighted_neighbors(
 
     for seg in segments {
         let orig = &ctx.graph.edges[seg.original_edge_index];
-        let src_bias = if seg.source < real_count {
-            orig.source_port.map_or(0.0, |p| {
-                (ctx.graph.ports[p as usize].order as f32) * PORT_ORDER_BIAS_SCALE
-            })
+        let reversed = working_edges[seg.original_edge_index].reversed;
+        let (eff_src_port, eff_tgt_port) = if reversed {
+            (orig.target_port, orig.source_port)
         } else {
-            0.0
+            (orig.source_port, orig.target_port)
         };
-        let tgt_bias = if seg.target < real_count {
-            orig.target_port.map_or(0.0, |p| {
-                (ctx.graph.ports[p as usize].order as f32) * PORT_ORDER_BIAS_SCALE
-            })
-        } else {
-            0.0
+        let port_bias = |v: usize, p: Option<u32>| -> u32 {
+            if v < real_count {
+                p.map_or(0.0, |pid| {
+                    (ctx.graph.ports[pid as usize].order as f32) * PORT_ORDER_BIAS_SCALE
+                })
+            } else {
+                0.0
+            }
+            .to_bits()
         };
 
         outgoing.push_at(
             &mut out_cur,
             seg.source,
-            (seg.target as u32, tgt_bias.to_bits()),
+            (seg.target as u32, port_bias(seg.target, eff_tgt_port)),
         );
         incoming.push_at(
             &mut in_cur,
             seg.target,
-            (seg.source as u32, src_bias.to_bits()),
+            (seg.source as u32, port_bias(seg.source, eff_src_port)),
         );
     }
 
@@ -293,20 +412,45 @@ fn refresh_single_layer(layer: &[usize], pos_in_layer: &mut [usize]) {
     }
 }
 
-fn sort_layer_by_barycenter(
+fn sort_layer_by_heuristic(
     ctx: &PipelineContext<'_>,
     real_count: usize,
     layer: &mut [usize],
     neighbors: &WeightedAdj,
     pos_in_layer: &[usize],
+    use_median: bool,
 ) {
     let stability_weight = ctx.options.stability_weight;
-    let mut scored: Vec<(usize, f32)> = Vec::with_capacity(layer.len());
+    let len = layer.len();
+    let mut scores: Vec<f32> = Vec::with_capacity(len);
+    let mut scratch: Vec<f32> = Vec::new();
 
     for (current_idx, &u) in layer.iter().enumerate() {
         let nbrs = neighbors.row(u);
         let bary = if nbrs.is_empty() {
             current_idx as f32
+        } else if use_median {
+            scratch.clear();
+            for &(v, bias_bits) in nbrs {
+                scratch.push((pos_in_layer[v as usize] as f32) + f32::from_bits(bias_bits));
+            }
+            crate::index::sort::sort_f32(&mut scratch);
+            let m = scratch.len();
+            if m % 2 == 1 {
+                scratch[m / 2]
+            } else if m == 2 {
+                (scratch[0] + scratch[1]) * 0.5
+            } else {
+                // Weighted median (Gansner et al. 1993) favors the tighter side.
+                let left = scratch[m / 2 - 1] - scratch[0];
+                let right = scratch[m - 1] - scratch[m / 2];
+                let denom = left + right;
+                if denom > 1e-4 {
+                    (scratch[m / 2 - 1] * right + scratch[m / 2] * left) / denom
+                } else {
+                    (scratch[m / 2 - 1] + scratch[m / 2]) * 0.5
+                }
+            }
         } else {
             let mut sum = 0.0_f32;
             for &(v, bias_bits) in nbrs {
@@ -326,18 +470,166 @@ fn sort_layer_by_barycenter(
             bary
         };
 
-        scored.push((u, final_score));
+        scores.push(final_score);
     }
 
-    sort_by(&mut scored, |&(ua, sa), &(ub, sb)| {
-        crate::geom::math::cmp_f32(sa, sb).then_with(|| {
-            vertex_sort_key(ctx, real_count, ua).cmp(&vertex_sort_key(ctx, real_count, ub))
+    let preserve_model = ctx.options.preserve_model_order;
+    let mut order: Vec<usize> = crate::index::sort::iota(len);
+    sort_usize_by(&mut order, &mut |ia, ib| {
+        let va = layer[ia];
+        let vb = layer[ib];
+        if preserve_model && va < real_count && vb < real_count {
+            return va.cmp(&vb);
+        }
+        crate::geom::math::cmp_f32(scores[ia], scores[ib]).then_with(|| {
+            vertex_sort_key(ctx, real_count, va).cmp(&vertex_sort_key(ctx, real_count, vb))
         })
     });
 
-    for (dst, (u, _)) in layer.iter_mut().zip(scored) {
-        *dst = u;
+    let snap = layer.to_vec();
+    for i in 0..len {
+        layer[i] = snap[order[i]];
     }
+}
+
+/// 1-Layer Sifting pass (Matuszewski, Schönfeld, & Molitor 1999):
+/// For each vertex `v` in a layer, sweeps `v` across all legal positions in its
+/// contiguous same-group block and relocates it to the exact global crossing minimum.
+#[inline(never)]
+fn sifting_pass(
+    ctx: &PipelineContext<'_>,
+    real_count: usize,
+    has_groups: bool,
+    layers: &mut [Vec<usize>],
+    incoming: &WeightedAdj,
+    outgoing: &WeightedAdj,
+    pos_in_layer: &mut [usize],
+) {
+    let mut order_by_deg: Vec<usize> = Vec::new();
+    for _round in 0..2 {
+        let mut any_improved = false;
+        for layer in layers.iter_mut() {
+            let n = layer.len();
+            if !(3..=64).contains(&n) {
+                continue;
+            }
+            order_by_deg.clear();
+            order_by_deg.extend_from_slice(layer);
+            sort_usize_by(&mut order_by_deg, &mut |a, b| {
+                let da = incoming.row(a).len() + outgoing.row(a).len();
+                let db = incoming.row(b).len() + outgoing.row(b).len();
+                db.cmp(&da).then_with(|| a.cmp(&b))
+            });
+
+            for &v in &order_by_deg {
+                let Some(cur_pos) = layer.iter().position(|&x| x == v) else {
+                    continue;
+                };
+                if has_groups && v < real_count {
+                    let g = ctx.graph.nodes[v].group_id;
+                    let mut lo = cur_pos;
+                    while lo > 0
+                        && layer[lo - 1] < real_count
+                        && ctx.graph.nodes[layer[lo - 1]].group_id == g
+                    {
+                        lo -= 1;
+                    }
+                    let mut hi = cur_pos;
+                    while hi + 1 < n
+                        && layer[hi + 1] < real_count
+                        && ctx.graph.nodes[layer[hi + 1]].group_id == g
+                    {
+                        hi += 1;
+                    }
+                    if lo < hi
+                        && sift_vertex_in_range(
+                            layer,
+                            cur_pos,
+                            lo,
+                            hi,
+                            incoming,
+                            outgoing,
+                            pos_in_layer,
+                        )
+                    {
+                        any_improved = true;
+                    }
+                } else if !has_groups
+                    && sift_vertex_in_range(
+                        layer,
+                        cur_pos,
+                        0,
+                        n - 1,
+                        incoming,
+                        outgoing,
+                        pos_in_layer,
+                    )
+                {
+                    any_improved = true;
+                }
+            }
+        }
+        if !any_improved {
+            break;
+        }
+    }
+}
+
+fn sift_vertex_in_range(
+    layer: &mut [usize],
+    cur_pos: usize,
+    lo: usize,
+    hi: usize,
+    incoming: &WeightedAdj,
+    outgoing: &WeightedAdj,
+    pos_in_layer: &mut [usize],
+) -> bool {
+    let v = layer[cur_pos];
+    let v_in = incoming.row(v);
+    let v_out = outgoing.row(v);
+
+    let mut delta = 0_i64;
+    let mut best_delta = 0_i64;
+    let mut best_pos = cur_pos;
+
+    let mut pos = cur_pos;
+    while pos > lo {
+        let u = layer[pos - 1];
+        let before = pair_crossings(incoming.row(u), v_in, pos_in_layer)
+            + pair_crossings(outgoing.row(u), v_out, pos_in_layer);
+        let after = pair_crossings(v_in, incoming.row(u), pos_in_layer)
+            + pair_crossings(v_out, outgoing.row(u), pos_in_layer);
+        delta += i64::from(after) - i64::from(before);
+        layer.swap(pos - 1, pos);
+        pos -= 1;
+        if delta < best_delta {
+            best_delta = delta;
+            best_pos = pos;
+        }
+    }
+
+    while pos < hi {
+        let u = layer[pos + 1];
+        let before = pair_crossings(v_in, incoming.row(u), pos_in_layer)
+            + pair_crossings(v_out, outgoing.row(u), pos_in_layer);
+        let after = pair_crossings(incoming.row(u), v_in, pos_in_layer)
+            + pair_crossings(outgoing.row(u), v_out, pos_in_layer);
+        delta += i64::from(after) - i64::from(before);
+        layer.swap(pos, pos + 1);
+        pos += 1;
+        if delta < best_delta {
+            best_delta = delta;
+            best_pos = pos;
+        }
+    }
+
+    while pos > best_pos {
+        layer.swap(pos - 1, pos);
+        pos -= 1;
+    }
+
+    refresh_single_layer(layer, pos_in_layer);
+    best_delta < 0
 }
 
 /// Local adjacent-exchange pass swapping `(a, b)` whenever doing so strictly reduces
@@ -345,6 +637,7 @@ fn sort_layer_by_barycenter(
 fn transpose_pass(
     ctx: &PipelineContext<'_>,
     real_count: usize,
+    has_groups: bool,
     layers: &mut [Vec<usize>],
     incoming: &WeightedAdj,
     outgoing: &WeightedAdj,
@@ -356,31 +649,45 @@ fn transpose_pass(
         if layer.len() < 2 {
             continue;
         }
-        for i in 0..(layer.len() - 1) {
-            let a = layer[i];
-            let b = layer[i + 1];
+        for _round in 0..3 {
+            let mut improved = false;
+            for i in 0..(layer.len() - 1) {
+                let a = layer[i];
+                let b = layer[i + 1];
 
-            // Avoid inverting two real nodes whose Mental-Map order is pinned under high stability.
-            if pin_mental_map && a < real_count && b < real_count {
-                if let (Some(pa), Some(pb)) = (
-                    ctx.mental_map.get(ctx.graph.nodes[a].id),
-                    ctx.mental_map.get(ctx.graph.nodes[b].id),
-                ) {
-                    if pa.order < pb.order {
+                if a < real_count && b < real_count {
+                    if (has_groups && ctx.graph.nodes[a].group_id != ctx.graph.nodes[b].group_id)
+                        || (ctx.options.preserve_model_order && a < b)
+                    {
                         continue;
                     }
+                    // Avoid inverting two real nodes whose Mental-Map order is pinned under high stability.
+                    if pin_mental_map {
+                        if let (Some(pa), Some(pb)) = (
+                            ctx.mental_map.get(ctx.graph.nodes[a].id),
+                            ctx.mental_map.get(ctx.graph.nodes[b].id),
+                        ) {
+                            if pa.order < pb.order {
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                let before = pair_crossings(incoming.row(a), incoming.row(b), pos_in_layer)
+                    + pair_crossings(outgoing.row(a), outgoing.row(b), pos_in_layer);
+                let after = pair_crossings(incoming.row(b), incoming.row(a), pos_in_layer)
+                    + pair_crossings(outgoing.row(b), outgoing.row(a), pos_in_layer);
+
+                if after < before {
+                    layer.swap(i, i + 1);
+                    pos_in_layer[b] = i;
+                    pos_in_layer[a] = i + 1;
+                    improved = true;
                 }
             }
-
-            let before = pair_crossings(incoming.row(a), incoming.row(b), pos_in_layer)
-                + pair_crossings(outgoing.row(a), outgoing.row(b), pos_in_layer);
-            let after = pair_crossings(incoming.row(b), incoming.row(a), pos_in_layer)
-                + pair_crossings(outgoing.row(b), outgoing.row(a), pos_in_layer);
-
-            if after < before {
-                layer.swap(i, i + 1);
-                pos_in_layer[b] = i;
-                pos_in_layer[a] = i + 1;
+            if !improved {
+                break;
             }
         }
     }
@@ -446,7 +753,7 @@ pub(crate) fn count_all_crossings(
         if pairs.len() < 2 {
             continue;
         }
-        total += count_bilayer_fenwick(pairs, layers[l + 1].len(), &mut bit);
+        total = total.saturating_add(count_bilayer_fenwick(pairs, layers[l + 1].len(), &mut bit));
     }
     total
 }
@@ -465,7 +772,7 @@ fn count_bilayer_fenwick(pairs: &mut [(u32, u32)], lower_len: usize, bit: &mut V
     for (inserted, &(_, t)) in pairs.iter().enumerate() {
         let ti = t as usize;
         let le_t = bit_prefix_sum(bit, ti + 1);
-        crossings += (inserted as u32) - le_t;
+        crossings = crossings.saturating_add((inserted as u32).saturating_sub(le_t));
         bit_add(bit, ti + 1, 1);
     }
 

@@ -6,10 +6,14 @@ export type {
   ElkCompatSection,
 } from "./types.js";
 export {
+  mapElkLabelPlacement,
   mapElkOptions,
   mapElkPortConstraint,
   mapElkPortSide,
+  parseElkMinSize,
   parseElkPadding,
+  parseElkPaddingDetails,
+  type ElkPaddingDetails,
 } from "./options.js";
 export {
   applyElkResult,
@@ -17,4 +21,5 @@ export {
   fromElkGraph,
   layoutElkCompat,
   type ElkTranslation,
+  type HyperedgeBinding,
 } from "./adapter.js";

@@ -49,6 +49,8 @@ pub enum PortConstraint {
     FixedOrder = 2,
     /// Exact `(offset_x, offset_y)` coordinates relative to the node are preserved.
     FixedPosition = 3,
+    /// Port side is fixed and position along the side uses normalized `[0.0, 1.0]` ratio from `offset_x`/`offset_y`.
+    FixedRatio = 4,
 }
 
 impl PortConstraint {
@@ -60,6 +62,33 @@ impl PortConstraint {
             1 => Some(Self::FixedSide),
             2 => Some(Self::FixedOrder),
             3 => Some(Self::FixedPosition),
+            4 => Some(Self::FixedRatio),
+            _ => None,
+        }
+    }
+}
+
+/// Preferred anchor position for an edge label along its routed polyline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum LabelPlacement {
+    /// Anchor near the middle of the longest orthogonal segment (default).
+    #[default]
+    Center = 0,
+    /// Anchor near the target (head) end of the edge.
+    Head = 1,
+    /// Anchor near the source (tail) end of the edge.
+    Tail = 2,
+}
+
+impl LabelPlacement {
+    /// Decode from a raw ABI discriminant byte.
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Center),
+            1 => Some(Self::Head),
+            2 => Some(Self::Tail),
             _ => None,
         }
     }
@@ -204,6 +233,8 @@ pub struct Edge {
     pub label_width: f32,
     /// Optional edge label height (`0.0` when unlabeled).
     pub label_height: f32,
+    /// Preferred edge label anchor position along the routed polyline.
+    pub label_placement: LabelPlacement,
 }
 
 impl Edge {
@@ -218,6 +249,7 @@ impl Edge {
             target_port: None,
             label_width: 0.0,
             label_height: 0.0,
+            label_placement: LabelPlacement::Center,
         }
     }
 
@@ -238,6 +270,7 @@ impl Edge {
             target_port: Some(target_port),
             label_width: 0.0,
             label_height: 0.0,
+            label_placement: LabelPlacement::Center,
         }
     }
 
@@ -246,6 +279,13 @@ impl Edge {
     pub const fn with_label(mut self, width: f32, height: f32) -> Self {
         self.label_width = width;
         self.label_height = height;
+        self
+    }
+
+    /// Set the preferred edge label anchor position (`Center`, `Head`, or `Tail`).
+    #[must_use]
+    pub const fn with_label_placement(mut self, placement: LabelPlacement) -> Self {
+        self.label_placement = placement;
         self
     }
 }
@@ -263,4 +303,116 @@ pub struct Graph {
     pub groups: Vec<Group>,
     /// Optional previous layout snapshot for low-churn incremental updates.
     pub previous_layout: Option<PreviousLayout>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_abi_discriminant_roundtrips_and_rejects_out_of_range_values() {
+        // The TS codec mirrors these exact discriminants, so each variant must decode at its
+        // documented value and every value past the last variant must be rejected.
+        let sides = [
+            (0_u8, PortSide::Auto),
+            (1, PortSide::North),
+            (2, PortSide::East),
+            (3, PortSide::South),
+            (4, PortSide::West),
+        ];
+        for (raw, expected) in sides {
+            assert_eq!(PortSide::from_u8(raw), Some(expected), "PortSide {raw}");
+            assert_eq!(expected as u8, raw, "PortSide {expected:?} discriminant");
+        }
+        for raw in 5..=255_u8 {
+            assert_eq!(PortSide::from_u8(raw), None, "PortSide must reject {raw}");
+        }
+
+        let constraints = [
+            (0_u8, PortConstraint::Free),
+            (1, PortConstraint::FixedSide),
+            (2, PortConstraint::FixedOrder),
+            (3, PortConstraint::FixedPosition),
+            (4, PortConstraint::FixedRatio),
+        ];
+        for (raw, expected) in constraints {
+            assert_eq!(
+                PortConstraint::from_u8(raw),
+                Some(expected),
+                "PortConstraint {raw}"
+            );
+            assert_eq!(expected as u8, raw, "PortConstraint {expected:?}");
+        }
+        for raw in 5..=255_u8 {
+            assert_eq!(
+                PortConstraint::from_u8(raw),
+                None,
+                "PortConstraint must reject {raw}"
+            );
+        }
+
+        let placements = [
+            (0_u8, LabelPlacement::Center),
+            (1, LabelPlacement::Head),
+            (2, LabelPlacement::Tail),
+        ];
+        for (raw, expected) in placements {
+            assert_eq!(
+                LabelPlacement::from_u8(raw),
+                Some(expected),
+                "LabelPlacement {raw}"
+            );
+            assert_eq!(expected as u8, raw, "LabelPlacement {expected:?}");
+        }
+        for raw in 3..=255_u8 {
+            assert_eq!(
+                LabelPlacement::from_u8(raw),
+                None,
+                "LabelPlacement must reject {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn builder_defaults_and_overrides_are_applied() {
+        let node = Node::new(7, 120.0, 48.0);
+        assert_eq!(node.id, 7);
+        assert_eq!((node.width, node.height), (120.0, 48.0));
+        assert_eq!(node.group_id, None);
+        assert_eq!(node.layer_hint, None);
+        assert_eq!(node.port_constraint, PortConstraint::FixedOrder);
+
+        let configured = Node::new(8, 90.0, 30.0)
+            .with_group(3)
+            .with_layer_hint(5)
+            .with_port_constraint(PortConstraint::FixedRatio);
+        assert_eq!(configured.group_id, Some(3));
+        assert_eq!(configured.layer_hint, Some(5));
+        assert_eq!(configured.port_constraint, PortConstraint::FixedRatio);
+
+        let port = Port::new(1, 2, PortSide::South, 4).with_offset(12.5, -3.0);
+        assert_eq!(port.id, 1);
+        assert_eq!(port.node_index, 2);
+        assert_eq!(port.side, PortSide::South);
+        assert_eq!(port.order, 4);
+        assert_eq!((port.offset_x, port.offset_y), (12.5, -3.0));
+
+        let group = Group::new(9);
+        assert_eq!(group.parent_group, None);
+        assert_eq!(Group::with_parent(10, 9).parent_group, Some(9));
+
+        let edge = Edge::new(0, 1, 2);
+        assert_eq!(edge.source_port, None);
+        assert_eq!(edge.target_port, None);
+        assert_eq!(edge.label_placement, LabelPlacement::Center);
+        assert_eq!((edge.label_width, edge.label_height), (0.0, 0.0));
+
+        let ported = Edge::with_ports(3, 0, 4, 1, 5)
+            .with_label(64.0, 18.0)
+            .with_label_placement(LabelPlacement::Tail);
+        assert_eq!(ported.source_port, Some(4));
+        assert_eq!(ported.target_port, Some(5));
+        assert_eq!((ported.label_width, ported.label_height), (64.0, 18.0));
+        assert_eq!(ported.label_placement, LabelPlacement::Tail);
+    }
 }

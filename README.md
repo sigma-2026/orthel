@@ -1,13 +1,14 @@
 <p align="center">
-  <img src="./assets/hero-banner.svg" alt="orthel — Clean-Room Sub-100KB Orthogonal Layered Layout Engine" width="100%" />
+  <img src="./assets/hero-banner.svg" alt="orthel — Clean-Room Sub-50KB Gzip Orthogonal Layered Layout Engine" width="100%" />
 </p>
 
 <p align="center">
-  <strong>100% Clean-Room &middot; MIT / Apache-2.0 &middot; Sub-100KB WASM &middot; Zero EPL/GPL Legal Friction</strong>
+  <strong>100% Clean-Room &middot; MIT / Apache-2.0 &middot; Sub-50KB Gzip WASM &middot; Zero EPL/GPL Legal Friction</strong>
 </p>
 
 <p align="center">
   <a href="./README.zh-CN.md">简体中文</a> &middot;
+  <a href="./docs/MIGRATION_REACT_FLOW.md">React Flow 5-Min Migration</a> &middot;
   <a href="./CLEAN_ROOM.md">Clean-Room Policy</a> &middot;
   <a href="./docs/ARCHITECTURE.md">Architecture</a> &middot;
   <a href="./docs/BENCHMARKS.md">Benchmarks</a> &middot;
@@ -18,7 +19,7 @@
 
 Porting Java ELK to Rust gives you a **5.4 MB WASM blob** and an **EPL-2.0 license**.
 
-**`orthel`** is a **clean-room, MIT/Apache-2.0 licensed, sub-100KB orthogonal layered layout engine in Rust/WASM** — built for modern web canvases (React Flow, Vue Flow, AI Agent workflows, diagrams) and permissive Rust native apps.
+**`orthel`** is a **clean-room, MIT/Apache-2.0 licensed, sub-50KB gzip orthogonal layered layout engine in Rust/WASM** — built for modern web canvases (React Flow, AI Agent workflows, diagrams) and permissive Rust native apps.
 
 <p align="center">
   <img src="./assets/bundle-comparison.svg" alt="Uncompressed Web Bundle Size Comparison" width="100%" />
@@ -34,7 +35,7 @@ We believe in honest engineering trade-offs:
 | Dimension | `dagre` | `elkjs` | `@openedges/elk-layout` (WASM) | `orthel` |
 |---|---|---|---|---|
 | **Architecture** | Minimal JS DAG | Java ELK via GWT | 1:1 Rust port of Java ELK | Clean-room Rust/WASM orthogonal kernel |
-| **Uncompressed Size** | ~40–60 KB | ~1.4 MB | 5.4 MB | **< 100 KB** (< 40 KB gzip) |
+| **WASM / JS Footprint** | ~40–60 KB | ~1.4 MB | 5.4 MB | **~106 KB raw / ~47 KB gzip** (budget: <= 120 KB / 50 KB) |
 | **License** | MIT | EPL-2.0 | EPL-2.0 / GPL-3.0+ | **MIT OR Apache-2.0** |
 | **Fixed Ports + 90° Routing** | No / weak | Strong | Strong (1:1 port) | **First-class core primitive** |
 | **Web Cold-Start TTI** | Very fast | Slow (GWT init) | Slow (5.4 MB fetch + compile) | **Instant (ms instantiation)** |
@@ -43,8 +44,8 @@ We believe in honest engineering trade-offs:
 
 ## Key Capabilities
 
-- **Sub-100KB Web-First Footprint**: Focuses strictly on the 80% core workload — layered layout, fixed ports, orthogonal channel routing, and lightweight groups. Zero `serde_json`, zero Java reflection metadata, zero `wasm-bindgen` glue bloat; communicates via a flat little-endian `OTHL` v1 `TypedArray` ABI.
-- **Universal Runtime Compatibility**: Default WASM artifact targets baseline WebAssembly MVP (no mandatory `simd128` or Reference Types), running smoothly in Browsers, Web Workers, mobile WebViews, Cloudflare Workers, Deno, Bun, and Node.js.
+- **Compact Web-First Footprint (<= 50 KB gzip)**: Focuses on the core workload — layered layout, fixed ports, orthogonal channel routing, and lightweight groups. Zero `serde_json`, zero Java reflection metadata, zero `wasm-bindgen` glue bloat; communicates via a flat little-endian `OTHL` v1 `TypedArray` ABI.
+- **Broad Runtime Compatibility**: Default WASM artifact uses standard WebAssembly (`bulk-memory`, no mandatory `simd128` or Reference Types), running smoothly in Browsers, Web Workers, mobile WebViews, Cloudflare Workers, Deno, Bun, and Node.js.
 - **Mental-Map Preservation**: Pass `previousLayout` (or use `FlowLayoutSession` in `@orthel/react-flow`) to stabilize relative layer ordering and minimize jarring node jumps when users drag nodes or AI Agents stream new steps onto a canvas.
 - **Zero-Dependency Pure Rust Core**: `orthel-core` is `#![forbid(unsafe_code)]`, `no_std` + `alloc` compatible, and has **zero third-party crate dependencies**, making it ideal for Typst plugins, Dioxus, egui, and commercial Tauri apps.
 
@@ -117,6 +118,7 @@ let graph = Graph {
     nodes: vec![Node::new(0, 120.0, 48.0), Node::new(1, 140.0, 48.0)],
     ports: vec![],
     edges: vec![Edge::new(0, 0, 1)],
+    groups: vec![],
     previous_layout: None,
 };
 
@@ -132,10 +134,10 @@ orthel/
 ├── crates/
 │   ├── orthel-core/          # Pure Rust, zero-dep, no_std 5-stage orthogonal engine
 │   ├── orthel-abi/           # Zero-JSON OTHL v1 flat TypedArray binary codec
-│   └── orthel-wasm/          # Minimal cdylib WASM wrapper (<100KB target)
+│   └── orthel-wasm/          # Minimal cdylib WASM wrapper (<= 50 KB gzip budget)
 ├── packages/
 │   ├── orthel/               # Core TypeScript SDK + binary DataView codec
-│   ├── elk-compat/           # Thin opt-in Top-15 ELK JSON adapter (TS-only)
+│   ├── elk-compat/           # Thin opt-in ELK JSON adapter (TS-only, warns on ignored keys)
 │   └── react-flow/           # React Flow adapter with Mental-Map session tracking
 ├── benchmarks/               # WASM size gate, Cold-Start TTI, and Layout Churn suite
 ├── scripts/build-wasm.sh     # Reproducible wasm32 build + wasm-opt -Oz + size check

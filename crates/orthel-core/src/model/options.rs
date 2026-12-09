@@ -58,6 +58,14 @@ pub struct LayoutOptions {
     pub padding: f32,
     /// Padding around lightweight group bounding boxes.
     pub group_padding: f32,
+    /// Optional independent top padding for group containers (e.g. header bar clearance).
+    /// `0.0` falls back to `group_padding`.
+    pub group_padding_top: f32,
+    /// Optional target `width / height` aspect ratio for 2D disconnected-component packing.
+    /// `0.0` preserves classic 1D secondary-axis stacking.
+    pub aspect_ratio: f32,
+    /// When `true`, preserve the input node declaration order within every layer during crossing minimization.
+    pub preserve_model_order: bool,
     /// Mental-Map stability weight in `[0.0, 1.0]`.
     /// `0.0` = pure fresh optimization; `1.0` = maximum preservation of prior relative ordering.
     pub stability_weight: f32,
@@ -80,6 +88,9 @@ impl Default for LayoutOptions {
             edge_spacing: 12.0,
             padding: 24.0,
             group_padding: 20.0,
+            group_padding_top: 0.0,
+            aspect_ratio: 0.0,
+            preserve_model_order: false,
             stability_weight: 0.65,
             crossing_sweeps: 8,
             placement_strategy: PlacementStrategy::Balanced,
@@ -145,5 +156,104 @@ impl LayoutOptions {
     pub const fn with_algorithm(mut self, algorithm: LayoutAlgorithm) -> Self {
         self.algorithm = algorithm;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_documented_contract() {
+        let d = LayoutOptions::default();
+        assert_eq!(d.direction, Direction::Right);
+        assert!((d.node_spacing - 32.0).abs() < 1e-6);
+        assert!((d.layer_spacing - 64.0).abs() < 1e-6);
+        assert!((d.edge_spacing - 12.0).abs() < 1e-6);
+        assert!((d.padding - 24.0).abs() < 1e-6);
+        assert!((d.group_padding - 20.0).abs() < 1e-6);
+        assert!((d.group_padding_top - 0.0).abs() < 1e-6);
+        assert!((d.aspect_ratio - 0.0).abs() < 1e-6);
+        assert!(!d.preserve_model_order);
+        assert!((d.stability_weight - 0.65).abs() < 1e-6);
+        assert_eq!(d.crossing_sweeps, 8);
+        assert_eq!(d.placement_strategy, PlacementStrategy::Balanced);
+        assert_eq!(d.layering_strategy, LayeringStrategy::NetworkSimplex);
+        assert_eq!(d.algorithm, LayoutAlgorithm::Layered);
+    }
+
+    #[test]
+    fn each_builder_sets_only_its_own_fields() {
+        let base = LayoutOptions::default();
+
+        let d = base.clone().with_direction(Direction::Up);
+        assert_eq!(d.direction, Direction::Up);
+        assert_eq!(d.node_spacing, base.node_spacing);
+
+        let s = base.clone().with_spacing(10.0, 20.0, 30.0);
+        assert!((s.node_spacing - 10.0).abs() < 1e-6);
+        assert!((s.layer_spacing - 20.0).abs() < 1e-6);
+        assert!((s.edge_spacing - 30.0).abs() < 1e-6);
+        assert!((s.padding - base.padding).abs() < 1e-6);
+
+        let p = base.clone().with_padding(5.0, 6.0);
+        assert!((p.padding - 5.0).abs() < 1e-6);
+        assert!((p.group_padding - 6.0).abs() < 1e-6);
+        assert!((p.layer_spacing - base.layer_spacing).abs() < 1e-6);
+
+        let st = base.clone().with_stability(0.25);
+        assert!((st.stability_weight - 0.25).abs() < 1e-6);
+        assert_eq!(st.direction, base.direction);
+
+        let ps = base
+            .clone()
+            .with_placement_strategy(PlacementStrategy::Compact);
+        assert_eq!(ps.placement_strategy, PlacementStrategy::Compact);
+        assert_eq!(ps.layering_strategy, base.layering_strategy);
+
+        let ls = base
+            .clone()
+            .with_layering_strategy(LayeringStrategy::LongestPath);
+        assert_eq!(ls.layering_strategy, LayeringStrategy::LongestPath);
+        assert_eq!(ls.placement_strategy, base.placement_strategy);
+
+        let al = base.clone().with_algorithm(LayoutAlgorithm::Force);
+        assert_eq!(al.algorithm, LayoutAlgorithm::Force);
+        assert_eq!(al.layering_strategy, base.layering_strategy);
+    }
+
+    #[test]
+    fn builders_compose_in_a_single_chain() {
+        let composed = LayoutOptions::default()
+            .with_direction(Direction::Down)
+            .with_spacing(8.0, 16.0, 4.0)
+            .with_padding(2.0, 3.0)
+            .with_stability(1.0)
+            .with_placement_strategy(PlacementStrategy::Compact)
+            .with_layering_strategy(LayeringStrategy::LongestPath)
+            .with_algorithm(LayoutAlgorithm::Tree);
+
+        assert_eq!(composed.direction, Direction::Down);
+        assert!((composed.node_spacing - 8.0).abs() < 1e-6);
+        assert!((composed.layer_spacing - 16.0).abs() < 1e-6);
+        assert!((composed.edge_spacing - 4.0).abs() < 1e-6);
+        assert!((composed.padding - 2.0).abs() < 1e-6);
+        assert!((composed.group_padding - 3.0).abs() < 1e-6);
+        assert!((composed.stability_weight - 1.0).abs() < 1e-6);
+        assert_eq!(composed.placement_strategy, PlacementStrategy::Compact);
+        assert_eq!(composed.layering_strategy, LayeringStrategy::LongestPath);
+        assert_eq!(composed.algorithm, LayoutAlgorithm::Tree);
+    }
+
+    #[test]
+    fn algorithm_and_strategy_discriminants_are_stable_for_the_wire_format() {
+        // These values are written verbatim into OTHL v1 flags, so they must never drift.
+        assert_eq!(LayoutAlgorithm::Layered as u8, 0);
+        assert_eq!(LayoutAlgorithm::Tree as u8, 1);
+        assert_eq!(LayoutAlgorithm::Force as u8, 2);
+        assert_eq!(LayeringStrategy::NetworkSimplex as u8, 0);
+        assert_eq!(LayeringStrategy::LongestPath as u8, 1);
+        assert_eq!(PlacementStrategy::Balanced as u8, 0);
+        assert_eq!(PlacementStrategy::Compact as u8, 1);
     }
 }

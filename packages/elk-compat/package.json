@@ -1,7 +1,7 @@
 {
   "name": "@orthel/elk-compat",
   "version": "0.1.0-alpha.0",
-  "description": "Thin, opt-in TypeScript adapter mapping Top-15 ELK JSON options to orthel for effortless elkjs migration.",
+  "description": "Thin, opt-in TypeScript adapter mapping common ELK JSON options to orthel.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -17,6 +17,10 @@
   },
   "type": "module",
   "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

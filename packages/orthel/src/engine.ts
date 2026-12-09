@@ -47,6 +47,12 @@ export class OrthelEngine implements LayoutRunner {
    */
   #runWithResponseView<T>(requestBytes: Uint8Array, consume: (view: Uint8Array) => T): T {
     const ptr = this.#exports.orthel_alloc(requestBytes.byteLength);
+    if (ptr === 0 && requestBytes.byteLength > 0) {
+      throw new OrthelError(
+        "LAYOUT_VALIDATION_ERROR",
+        "orthel: WASM linear memory allocation failed (out of memory)",
+      );
+    }
     try {
       const mem = new Uint8Array(this.#exports.memory.buffer, ptr, requestBytes.byteLength);
       mem.set(requestBytes);
@@ -111,8 +117,16 @@ export async function initOrthel(source: WasmSource): Promise<OrthelEngine> {
   if (source instanceof Response || source instanceof Promise) {
     const resp = await source;
     if (typeof WebAssembly.instantiateStreaming === "function") {
-      const { instance } = await WebAssembly.instantiateStreaming(resp);
-      return new OrthelEngine(instance);
+      const fallbackResp = typeof resp.clone === "function" ? resp.clone() : null;
+      try {
+        const { instance } = await WebAssembly.instantiateStreaming(resp);
+        return new OrthelEngine(instance);
+      } catch (err) {
+        if (!fallbackResp) throw err;
+        const bytes = await fallbackResp.arrayBuffer();
+        const { instance } = await WebAssembly.instantiate(bytes);
+        return new OrthelEngine(instance);
+      }
     }
     const bytes = await resp.arrayBuffer();
     const { instance } = await WebAssembly.instantiate(bytes);

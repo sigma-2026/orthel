@@ -3,270 +3,217 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>orthel — Sub-100KB Orthogonal Layered Layout Playground</title>
-  <style>
-    :root {
-      --bg: #0b1120;
-      --panel: #111827;
-      --border: #1f2937;
-      --accent: #38bdf8;
-      --warn: #f59e0b;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
+  <title>Orthel — Sub-100KB Orthogonal Layout Engine Showcase</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "orthel": "../packages/orthel/dist/index.js",
+        "@orthel/elk-compat": "../packages/elk-compat/dist/index.js",
+        "@orthel/react-flow": "../packages/react-flow/dist/index.js"
+      }
     }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0; font-family: system-ui, -apple-system, sans-serif;
-      background: var(--bg); color: var(--text);
-      display: grid; grid-template-rows: auto 1fr; height: 100vh;
-    }
-    header {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
-      padding: 12px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
-    }
-    header h1 { margin: 0; font-size: 16px; letter-spacing: 0.02em; color: var(--accent); }
-    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-left: auto; }
-    select, button, input[type="range"] {
-      background: #1e293b; color: var(--text); border: 1px solid #334155;
-      border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
-    }
-    button.primary { background: #0284c7; border-color: #38bdf8; font-weight: 600; }
-    button:hover { filter: brightness(1.12); }
-    label { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
-    main { position: relative; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 24px; }
-    svg { background: radial-gradient(circle at 20% 20%, #0f172a, #0b1120); border-radius: 10px; border: 1px solid var(--border); }
-    .hud {
-      position: fixed; bottom: 14px; right: 16px;
-      background: rgba(17, 24, 39, 0.94); border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px 14px; font-family: ui-monospace, monospace;
-      font-size: 12px; line-height: 1.6; color: var(--muted);
-    }
-    .hud strong { color: var(--accent); }
-  </style>
+  </script>
 </head>
 <body>
-  <header>
-    <h1>orthel Playground</h1>
-    <span style="font-size:12px;color:var(--muted)">Clean-Room Sub-100KB Rust/WASM Orthogonal Engine</span>
-    <div class="controls">
-      <label>Preset
-        <select id="preset">
-          <option value="agent">AI Agent Workflow (Groups + Long-Edge + Retry)</option>
-          <option value="services">Multi-Component Microservices</option>
-          <option value="ports">Fixed-Port Hardware Dataflow</option>
-        </select>
-      </label>
-      <label>Direction
-        <select id="direction">
-          <option value="right">Right (LR)</option>
-          <option value="down">Down (TB)</option>
-          <option value="left">Left (RL)</option>
-          <option value="up">Up (BT)</option>
-        </select>
-      </label>
-      <label>Algorithm
-        <select id="algorithm">
-          <option value="layered">Layered (Orthogonal)</option>
-          <option value="tree">Tree (Tidy)</option>
-          <option value="force">Force (Fruchterman–Reingold)</option>
-        </select>
-      </label>
-      <label>Layering
-        <select id="layering">
-          <option value="networkSimplex">Network Simplex</option>
-          <option value="longestPath">Longest Path</option>
-        </select>
-      </label>
-      <label>Placer
-        <select id="strategy">
-          <option value="balanced">Balanced (Brandes–Köpf)</option>
-          <option value="compact">Compact (Centered)</option>
-        </select>
-      </label>
-      <label>Mental-Map <span id="stabVal">0.80</span>
-        <input id="stability" type="range" min="0" max="1" step="0.05" value="0.80" />
-      </label>
-      <button id="streamBtn" class="primary">+ Stream Node</button>
-      <button id="resetBtn">Reset</button>
+  <div class="app-shell">
+    <!-- Top Brand Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">O</div>
+        <span class="brand-title">Orthel</span>
+        <span class="brand-sub">Clean-Room Rust/WASM Orthogonal Layout Engine · Interactive Product Showcase</span>
+      </div>
+      <div class="topbar-badges">
+        <span class="pill green" id="wasm-badge">WASM <strong>loading...</strong></span>
+        <span class="pill" id="cold-badge">Cold Init <strong>—</strong></span>
+        <span class="pill">License <strong>MIT / Apache-2.0</strong></span>
+      </div>
+    </header>
+
+    <!-- Business Scenario Tabs -->
+    <nav class="scenario-bar">
+      <div class="scenario-tabs" id="scenario-tabs"></div>
+      <div class="scenario-actions">
+        <button class="btn primary" id="btn-stream">+ Stream Node</button>
+        <button class="btn" id="btn-reset">Reset</button>
+        <button class="btn" id="btn-export">Export SVG</button>
+      </div>
+    </nav>
+
+    <!-- Main Interactive Workspace -->
+    <div class="workspace">
+      <section class="canvas-stage" id="canvas-stage">
+        <svg id="viewport-svg"></svg>
+
+        <div class="scenario-banner">
+          <h2 id="banner-title">Loading Orthel WASM...</h2>
+          <p id="banner-desc">Initializing zero-dependency Rust/WASM layout engine.</p>
+          <div class="feature-chips" id="banner-chips"></div>
+        </div>
+
+        <div class="canvas-tools">
+          <button class="tool-btn" id="btn-zoom-out" title="Zoom Out">−</button>
+          <span class="zoom-label" id="zoom-label">100%</span>
+          <button class="tool-btn" id="btn-zoom-in" title="Zoom In">+</button>
+          <button class="tool-btn" id="btn-zoom-fit" title="Fit to View">Fit</button>
+          <button class="tool-btn" id="btn-zoom-reset" title="Reset Zoom">1:1</button>
+        </div>
+
+        <div class="hud">
+          <div class="hud-metric">
+            <span class="hud-label">Layout</span>
+            <span class="hud-value good" id="hud-layout">—</span>
+          </div>
+          <div class="hud-metric">
+            <span class="hud-label">Graph</span>
+            <span class="hud-value" id="hud-counts">—</span>
+          </div>
+          <div class="hud-metric">
+            <span class="hud-label">Crossings</span>
+            <span class="hud-value" id="hud-crossings">—</span>
+          </div>
+          <div class="hud-metric">
+            <span class="hud-label">Bends</span>
+            <span class="hud-value" id="hud-bends">—</span>
+          </div>
+          <div class="hud-metric">
+            <span class="hud-label">Mental-Map</span>
+            <span class="hud-value warn" id="hud-drift">—</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Inspector & Integration Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button class="sidebar-tab active" data-pane="pane-controls">Controls</button>
+          <button class="sidebar-tab" data-pane="pane-code">Code</button>
+          <button class="sidebar-tab" data-pane="pane-json">JSON</button>
+        </div>
+
+        <div class="sidebar-body">
+          <!-- Pane 1: Live Layout Controls -->
+          <div class="sidebar-pane active" id="pane-controls">
+            <div class="control-section">
+              <div class="section-title">Engine &amp; Routing</div>
+
+              <div class="field">
+                <label for="ctrl-direction">Flow Direction</label>
+                <select id="ctrl-direction">
+                  <option value="right">Right (Left → Right)</option>
+                  <option value="down">Down (Top → Bottom)</option>
+                  <option value="left">Left (Right → Left)</option>
+                  <option value="up">Up (Bottom → Top)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="ctrl-algorithm">Layout Algorithm</label>
+                <select id="ctrl-algorithm">
+                  <option value="layered">Layered (Orthogonal Sugiyama)</option>
+                  <option value="tree">Tree (Tidy Hierarchical)</option>
+                  <option value="force">Force (Fruchterman–Reingold)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="ctrl-edge-style">Edge Rendering</label>
+                <select id="ctrl-edge-style">
+                  <option value="rounded">Rounded Orthogonal (Q-Bezier)</option>
+                  <option value="sharp">Sharp 90° Orthogonal</option>
+                  <option value="spline">Smooth Spline (Catmull–Rom)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="ctrl-layering">Layering Strategy</label>
+                <select id="ctrl-layering">
+                  <option value="networkSimplex">Network Simplex (Min Span)</option>
+                  <option value="longestPath">Longest Path (Fast)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="ctrl-placement">Coordinate Placement</label>
+                <select id="ctrl-placement">
+                  <option value="balanced">Balanced (Brandes–Köpf)</option>
+                  <option value="compact">Compact (Centered)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="control-section">
+              <div class="section-title">Advanced Business Controls</div>
+
+              <label class="toggle-row">
+                <span>Preserve Model Order</span>
+                <input type="checkbox" id="ctrl-model-order" />
+              </label>
+
+              <div class="field">
+                <div class="field-row">
+                  <label for="ctrl-pad-top">Group Header Padding Top</label>
+                  <span class="field-val" id="val-pad-top">44 px</span>
+                </div>
+                <input type="range" id="ctrl-pad-top" min="16" max="72" step="2" value="44" />
+              </div>
+
+              <div class="field">
+                <div class="field-row">
+                  <label for="ctrl-aspect">2D Pack Aspect Ratio</label>
+                  <span class="field-val" id="val-aspect">Off</span>
+                </div>
+                <input type="range" id="ctrl-aspect" min="0" max="3" step="0.2" value="0" />
+              </div>
+
+              <div class="field">
+                <div class="field-row">
+                  <label for="ctrl-stability">Mental-Map Stability</label>
+                  <span class="field-val" id="val-stability">0.85</span>
+                </div>
+                <input type="range" id="ctrl-stability" min="0" max="1" step="0.05" value="0.85" />
+              </div>
+            </div>
+
+            <div class="control-section">
+              <div class="section-title">Selected Node Inspector</div>
+              <div class="inspector-card" id="node-inspector">
+                Click any node on the canvas to inspect its placed coordinates, dimensions, and group.
+              </div>
+            </div>
+          </div>
+
+          <!-- Pane 2: Copyable Integration Snippets -->
+          <div class="sidebar-pane" id="pane-code">
+            <div class="section-title">5-Minute Drop-In Integration</div>
+            <div class="code-tabs">
+              <button class="code-tab active" data-code="react-flow">react-flow</button>
+              <button class="code-tab" data-code="dagre-migrate">from dagre</button>
+              <button class="code-tab" data-code="elk-compat">elk-compat</button>
+              <button class="code-tab" data-code="native">native</button>
+            </div>
+            <div class="code-block-wrap">
+              <button class="copy-btn" id="btn-copy-code">Copy</button>
+              <pre class="code-block" id="code-block"></pre>
+            </div>
+          </div>
+
+          <!-- Pane 3: Live JSON Editor (React Flow / ELK JSON) -->
+          <div class="sidebar-pane" id="pane-json">
+            <div class="section-title">Live Graph JSON (React Flow or ELK)</div>
+            <textarea class="json-editor" id="json-editor" spellcheck="false"></textarea>
+            <div class="json-status" id="json-status">Edit or paste a React Flow { nodes, edges } or ELK { children, edges } graph.</div>
+            <div class="btn-row">
+              <button class="btn primary" id="btn-apply-json">Apply JSON</button>
+              <button class="btn" id="btn-reset-json">Sync Current</button>
+            </div>
+          </div>
+        </div>
+      </aside>
     </div>
-  </header>
-  <main>
-    <svg id="canvas" width="900" height="520"></svg>
-    <div class="hud" id="hud">Loading orthel.wasm...</div>
-  </main>
+  </div>
 
-  <script type="module">
-    import { initOrthel, pointsToSvgPath, toPreviousLayout } from "../packages/orthel/dist/index.js";
-
-    const PRESETS = {
-      agent: () => ({
-        labels: ["Prompt", "Planner", "Retriever", "Tool A", "Tool B", "Evaluator", "Output"],
-        nodes: [
-          { id: 1, width: 118, height: 46 },
-          { id: 2, width: 124, height: 46, groupId: 1 },
-          { id: 3, width: 124, height: 46, groupId: 1 },
-          { id: 4, width: 118, height: 46, groupId: 2 },
-          { id: 5, width: 118, height: 46, groupId: 2 },
-          { id: 6, width: 128, height: 46 },
-          { id: 7, width: 118, height: 46 },
-        ],
-        ports: [],
-        edges: [
-          { id: 0, sourceNode: 0, targetNode: 1 },
-          { id: 1, sourceNode: 0, targetNode: 2 },
-          { id: 2, sourceNode: 1, targetNode: 3 },
-          { id: 3, sourceNode: 2, targetNode: 4 },
-          { id: 4, sourceNode: 3, targetNode: 5 },
-          { id: 5, sourceNode: 4, targetNode: 5 },
-          { id: 6, sourceNode: 5, targetNode: 6 },
-          { id: 7, sourceNode: 0, targetNode: 6 }, // Long bypass edge via dummy corridor
-          { id: 8, sourceNode: 5, targetNode: 1 }, // Retry cycle
-        ],
-      }),
-      services: () => ({
-        labels: ["Gateway", "Auth", "Billing", "Postgres", "Cron", "Worker"],
-        nodes: [
-          { id: 10, width: 120, height: 44 },
-          { id: 11, width: 110, height: 44 },
-          { id: 12, width: 110, height: 44 },
-          { id: 13, width: 120, height: 44 },
-          { id: 20, width: 110, height: 44 },
-          { id: 21, width: 110, height: 44 },
-        ],
-        ports: [],
-        edges: [
-          { id: 0, sourceNode: 0, targetNode: 1 },
-          { id: 1, sourceNode: 0, targetNode: 2 },
-          { id: 2, sourceNode: 1, targetNode: 3 },
-          { id: 3, sourceNode: 2, targetNode: 3 },
-          { id: 4, sourceNode: 4, targetNode: 5 },
-          { id: 5, sourceNode: 5, targetNode: 5 },
-          { id: 6, sourceNode: 5, targetNode: 5 }, // Nested second self-loop
-        ],
-      }),
-      ports: () => ({
-        labels: ["Mux", "Filter A", "Filter B", "Sink"],
-        nodes: [
-          { id: 1, width: 120, height: 64 },
-          { id: 2, width: 120, height: 50 },
-          { id: 3, width: 120, height: 50 },
-          { id: 4, width: 120, height: 64 },
-        ],
-        ports: [
-          { id: 0, nodeIndex: 0, side: "east", order: 0 },
-          { id: 1, nodeIndex: 0, side: "east", order: 1 },
-          { id: 2, nodeIndex: 1, side: "west", order: 0 },
-          { id: 3, nodeIndex: 2, side: "west", order: 0 },
-          { id: 4, nodeIndex: 1, side: "east", order: 0 },
-          { id: 5, nodeIndex: 2, side: "east", order: 0 },
-          { id: 6, nodeIndex: 3, side: "west", order: 0 },
-          { id: 7, nodeIndex: 3, side: "west", order: 1 },
-        ],
-        edges: [
-          { id: 0, sourceNode: 0, sourcePort: 0, targetNode: 1, targetPort: 2 },
-          { id: 1, sourceNode: 0, sourcePort: 1, targetNode: 2, targetPort: 3 },
-          { id: 2, sourceNode: 1, sourcePort: 4, targetNode: 3, targetPort: 6 },
-          { id: 3, sourceNode: 2, sourcePort: 5, targetNode: 3, targetPort: 7 },
-        ],
-      }),
-    };
-
-    const t0 = performance.now();
-    const resp = await fetch("../packages/orthel/wasm/orthel.wasm");
-    const wasmBytes = await resp.arrayBuffer();
-    const engine = await initOrthel(wasmBytes);
-    const coldMs = performance.now() - t0;
-
-    let state = PRESETS.agent();
-    let prevLayout = undefined;
-    let nextId = 100;
-
-    function runLayout() {
-      const direction = document.getElementById("direction").value;
-      const algorithm = document.getElementById("algorithm").value;
-      const layeringStrategy = document.getElementById("layering").value;
-      const placementStrategy = document.getElementById("strategy").value;
-      const stabilityWeight = Number(document.getElementById("stability").value);
-      document.getElementById("stabVal").textContent = stabilityWeight.toFixed(2);
-
-      const tStart = performance.now();
-      const res = engine.layout(
-        { ...state, previousLayout: prevLayout },
-        {
-          direction,
-          algorithm,
-          layeringStrategy,
-          stabilityWeight,
-          placementStrategy,
-          padding: 32,
-          groupPadding: 18,
-        },
-      );
-      const layoutMs = performance.now() - tStart;
-      prevLayout = toPreviousLayout(res);
-      render(res, layoutMs);
-    }
-
-    function render(res, layoutMs) {
-      const svg = document.getElementById("canvas");
-      const w = Math.max(res.width, 640), h = Math.max(res.height, 360);
-      svg.setAttribute("width", w);
-      svg.setAttribute("height", h);
-      svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-
-      const parts = [
-        `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9z" fill="#64748b"/></marker></defs>`
-      ];
-      for (const g of res.groups) {
-        parts.push(`<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="10" fill="#1e293b" fill-opacity="0.45" stroke="#38bdf8" stroke-dasharray="5 4"/>`);
-      }
-      for (const e of res.edges) {
-        const d = pointsToSvgPath(e.points, 8);
-        const color = e.wasReversed ? "#f59e0b" : "#94a3b8";
-        parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="2" marker-end="url(#arr)"/>`);
-      }
-      res.nodes.forEach((n, i) => {
-        const label = state.labels[i] ?? `Step ${n.id}`;
-        parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>`);
-        parts.push(`<text x="${n.x + n.width / 2}" y="${n.y + n.height / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="12">${label}</text>`);
-      });
-      for (const p of res.ports) {
-        parts.push(`<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="#38bdf8" stroke="#0b1120" stroke-width="1.2"/>`);
-      }
-      svg.innerHTML = parts.join("");
-
-      document.getElementById("hud").innerHTML =
-        `WASM: <strong>${(wasmBytes.byteLength / 1024).toFixed(2)} KB</strong> | Cold Init: <strong>${coldMs.toFixed(2)} ms</strong><br>` +
-        `Layout: <strong>${layoutMs.toFixed(2)} ms</strong> | Layers: <strong>${res.metrics.layerCount}</strong> | Crossings: <strong>${res.metrics.crossings}</strong><br>` +
-        `Mental-Map Mean Displacement: <strong>${res.metrics.meanDisplacement.toFixed(2)} px</strong>`;
-    }
-
-    document.getElementById("preset").addEventListener("change", (e) => {
-      state = PRESETS[e.target.value]();
-      prevLayout = undefined;
-      runLayout();
-    });
-    document.getElementById("direction").addEventListener("change", runLayout);
-    document.getElementById("algorithm").addEventListener("change", runLayout);
-    document.getElementById("layering").addEventListener("change", runLayout);
-    document.getElementById("strategy").addEventListener("change", runLayout);
-    document.getElementById("stability").addEventListener("input", runLayout);
-    document.getElementById("resetBtn").addEventListener("click", () => {
-      state = PRESETS[document.getElementById("preset").value]();
-      prevLayout = undefined;
-      runLayout();
-    });
-    document.getElementById("streamBtn").addEventListener("click", () => {
-      const idx = state.nodes.length;
-      const parent = Math.floor(Math.random() * idx);
-      const id = nextId++;
-      state.nodes.push({ id, width: 124, height: 46 });
-      state.labels.push(`Tool #${id - 99}`);
-      state.edges.push({ id: state.edges.length, sourceNode: parent, targetNode: idx });
-      runLayout();
-    });
-
-    runLayout();
-  </script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

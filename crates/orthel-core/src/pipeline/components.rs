@@ -10,10 +10,10 @@ use alloc::vec::Vec;
 
 use super::placement::groups::root_group;
 use crate::geom::AxisFrame;
-use crate::index::sort::sort_by;
+use crate::index::sort::sort_usize_by;
 use crate::model::{
     Edge, EdgeRoute, Graph, GroupBounds, LayoutMetrics, LayoutOptions, LayoutResult, Node,
-    NodePlacement, Point, Port, PortPlacement, PreviousLayout,
+    NodePlacement, Port, PortPlacement, PreviousLayout,
 };
 
 fn dsu_find(parent: &mut [usize], mut x: usize) -> usize {
@@ -43,7 +43,7 @@ pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
         return Vec::new();
     }
 
-    let mut parent: Vec<usize> = (0..n).collect();
+    let mut parent: Vec<usize> = crate::index::sort::iota(n);
     for e in &graph.edges {
         dsu_union(&mut parent, e.source_node as usize, e.target_node as usize);
     }
@@ -80,19 +80,21 @@ pub(crate) fn partition_components(graph: &Graph) -> Vec<Vec<usize>> {
 
     // Order components deterministically by minimum Node::id for cross-run stability.
     if components.len() > 1 {
-        sort_by(&mut components, |a, b| {
-            let ka = a
-                .iter()
-                .map(|&u| graph.nodes[u].id)
-                .min()
-                .unwrap_or(u32::MAX);
-            let kb = b
-                .iter()
-                .map(|&u| graph.nodes[u].id)
-                .min()
-                .unwrap_or(u32::MAX);
-            ka.cmp(&kb)
-        });
+        let mut min_ids: Vec<u32> = Vec::with_capacity(components.len());
+        for c in &components {
+            let mut m = u32::MAX;
+            for &u in c {
+                m = m.min(graph.nodes[u].id);
+            }
+            min_ids.push(m);
+        }
+        let mut order: Vec<usize> = crate::index::sort::iota(components.len());
+        sort_usize_by(&mut order, &mut |a, b| min_ids[a].cmp(&min_ids[b]));
+        let mut sorted: Vec<Vec<usize>> = Vec::with_capacity(components.len());
+        for idx in order {
+            sorted.push(core::mem::take(&mut components[idx]));
+        }
+        components = sorted;
     }
 
     components
@@ -111,7 +113,10 @@ fn extract_subgraph(
     comp_nodes: &[usize],
     node_to_local: &[usize],
 ) -> ComponentSubgraph {
-    let nodes: Vec<Node> = comp_nodes.iter().map(|&u| graph.nodes[u].clone()).collect();
+    let mut nodes: Vec<Node> = Vec::with_capacity(comp_nodes.len());
+    for &u in comp_nodes {
+        nodes.push(graph.nodes[u].clone());
+    }
 
     let mut ports: Vec<Port> = Vec::new();
     let mut global_ports: Vec<usize> = Vec::new();
@@ -150,21 +155,51 @@ fn extract_subgraph(
                     .filter(|&p| p != u32::MAX),
                 label_width: edge.label_width,
                 label_height: edge.label_height,
+                label_placement: edge.label_placement,
             });
         }
     }
 
-    // Forward relevant PreviousLayout entries if present.
-    let previous_layout = graph.previous_layout.as_ref().map(|prev| PreviousLayout {
-        nodes: prev.nodes.clone(),
+    // Forward only PreviousLayout entries matching nodes in this component (avoids O(K*N) cloning).
+    let previous_layout = graph.previous_layout.as_ref().and_then(|prev| {
+        let mut comp_ids: Vec<usize> = Vec::with_capacity(nodes.len());
+        for n in &nodes {
+            comp_ids.push(n.id as usize);
+        }
+        sort_usize_by(&mut comp_ids, &mut |a, b| a.cmp(&b));
+        let mut filtered = Vec::new();
+        for &p in &prev.nodes {
+            let key = p.node_id as usize;
+            let mut lo = 0_usize;
+            let mut hi = comp_ids.len();
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if comp_ids[mid] < key {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if lo < comp_ids.len() && comp_ids[lo] == key {
+                filtered.push(p);
+            }
+        }
+        (!filtered.is_empty()).then_some(PreviousLayout { nodes: filtered })
     });
+
+    let has_grouped_node = nodes.iter().any(|n| n.group_id.is_some());
+    let groups = if has_grouped_node {
+        graph.groups.clone()
+    } else {
+        Vec::new()
+    };
 
     ComponentSubgraph {
         graph: Graph {
             nodes,
             ports,
             edges,
-            groups: graph.groups.clone(),
+            groups,
             previous_layout,
         },
         global_nodes: comp_nodes.to_vec(),
@@ -215,24 +250,46 @@ where
         };
         p_count
     ];
-    let mut placed_edges = vec![
-        EdgeRoute {
+    let mut placed_edges = Vec::with_capacity(e_count);
+    for _ in 0..e_count {
+        placed_edges.push(EdgeRoute {
             id: 0,
             points: Vec::new(),
             was_reversed: false,
             label_pos: None,
-        };
-        e_count
-    ];
+        });
+    }
     let mut groups: Vec<GroupBounds> = Vec::new();
 
     let mut max_layer_count = 0_u32;
     let mut total_reversed = 0_u32;
     let mut total_crossings = 0_u32;
 
+    let use_2d = options.aspect_ratio > 0.0;
+    let mut est_area = 0.0_f32;
+    if use_2d {
+        for node in &graph.nodes {
+            est_area += (node.width + options.node_spacing) * (node.height + options.node_spacing);
+        }
+    }
+    let shelf_limit_p = if use_2d {
+        let ratio = if horizontal {
+            options.aspect_ratio
+        } else {
+            1.0 / options.aspect_ratio.max(0.1)
+        };
+        crate::geom::math::sqrt_f32(est_area * ratio).max(1.0)
+    } else {
+        0.0
+    };
+
+    let mut cursor_p = options.padding;
     let mut cursor_s = options.padding;
+    let mut row_max_s = 0.0_f32;
     let mut max_p = 0.0_f32;
     let mut node_to_local = vec![usize::MAX; n];
+    let mut shelf_layer_offset = 0_u32;
+    let mut layer_order_counts: Vec<u32> = Vec::new();
 
     for (comp_idx, comp) in components.iter().enumerate() {
         for (local_i, &global_u) in comp.iter().enumerate() {
@@ -243,69 +300,96 @@ where
             node_to_local[global_u] = usize::MAX;
         }
 
-        let sub_res = run_single(&sub.graph, &comp_opts);
+        let mut sub_res = run_single(&sub.graph, &comp_opts);
         let (sub_p, sub_s) = frame.dims(sub_res.width, sub_res.height);
-        if sub_p > max_p {
-            max_p = sub_p;
+        if use_2d
+            && cursor_p > options.padding
+            && (cursor_p - options.padding) + sub_p > shelf_limit_p
+        {
+            cursor_p = options.padding;
+            cursor_s += row_max_s + options.node_spacing;
+            row_max_s = 0.0;
+            shelf_layer_offset = 0;
         }
 
         let (dx, dy) = if horizontal {
-            (options.padding, cursor_s)
+            (cursor_p, cursor_s)
         } else {
-            (cursor_s, options.padding)
+            (cursor_s, cursor_p)
         };
-
-        for (&np, &global_u) in sub_res.nodes.iter().zip(&sub.global_nodes) {
-            let mut np = np;
-            np.x += dx;
-            np.y += dy;
-            placed_nodes[global_u] = np;
+        let right_p = (cursor_p - options.padding) + sub_p;
+        if right_p > max_p {
+            max_p = right_p;
         }
 
-        for (&pp, &global_p) in sub_res.ports.iter().zip(&sub.global_ports) {
-            let mut pp = pp;
-            pp.node_index = graph.ports[global_p].node_index;
-            pp.x += dx;
-            pp.y += dy;
-            placed_ports[global_p] = pp;
+        super::placement::nodes::shift_placed_origin(
+            &mut sub_res.nodes,
+            &mut sub_res.ports,
+            &mut sub_res.groups,
+            dx,
+            dy,
+        );
+        let comp_layer_base = if use_2d { shelf_layer_offset } else { 0 };
+        let mut comp_max_layer = 0_u32;
+        for (i, &gu) in sub.global_nodes.iter().enumerate() {
+            let mut np = sub_res.nodes[i];
+            let global_layer = np.layer + comp_layer_base;
+            let gl_idx = global_layer as usize;
+            if gl_idx >= layer_order_counts.len() {
+                layer_order_counts.resize(gl_idx + 1, 0);
+            }
+            np.layer = global_layer;
+            np.order = layer_order_counts[gl_idx];
+            layer_order_counts[gl_idx] += 1;
+            comp_max_layer = comp_max_layer.max(global_layer + 1);
+            placed_nodes[gu] = np;
         }
-
-        for (mut er, &global_e) in sub_res.edges.into_iter().zip(&sub.global_edges) {
+        if comp_max_layer > max_layer_count {
+            max_layer_count = comp_max_layer;
+        }
+        for (i, &gp) in sub.global_ports.iter().enumerate() {
+            let mut pp = sub_res.ports[i];
+            pp.node_index = graph.ports[gp].node_index;
+            placed_ports[gp] = pp;
+        }
+        for (i, &ge) in sub.global_edges.iter().enumerate() {
+            let er = &mut sub_res.edges[i];
             for pt in &mut er.points {
-                *pt = Point::new(pt.x + dx, pt.y + dy);
+                pt.x += dx;
+                pt.y += dy;
             }
-            if let Some(lp) = er.label_pos {
-                er.label_pos = Some(Point::new(lp.x + dx, lp.y + dy));
+            if let Some(lp) = &mut er.label_pos {
+                lp.x += dx;
+                lp.y += dy;
             }
-            placed_edges[global_e] = er;
+            placed_edges[ge].id = er.id;
+            placed_edges[ge].was_reversed = er.was_reversed;
+            placed_edges[ge].label_pos = er.label_pos;
+            placed_edges[ge].points = core::mem::take(&mut er.points);
         }
+        groups.extend_from_slice(&sub_res.groups);
 
-        for &gb in &sub_res.groups {
-            let mut gb = gb;
-            gb.x += dx;
-            gb.y += dy;
-            groups.push(gb);
-        }
-
-        if sub_res.metrics.layer_count > max_layer_count {
-            max_layer_count = sub_res.metrics.layer_count;
-        }
         total_reversed += sub_res.metrics.reversed_edges;
         total_crossings += sub_res.metrics.crossings;
 
-        cursor_s += sub_s;
-        if comp_idx + 1 < components.len() {
-            cursor_s += options.node_spacing;
+        if use_2d {
+            cursor_p += sub_p + options.node_spacing;
+            shelf_layer_offset = comp_max_layer;
+            if sub_s > row_max_s {
+                row_max_s = sub_s;
+            }
+        } else {
+            cursor_s += sub_s;
+            if comp_idx + 1 < components.len() {
+                cursor_s += options.node_spacing;
+            }
         }
+    }
+    if use_2d {
+        cursor_s += row_max_s;
     }
 
-    for i in 1..groups.len() {
-        let mut j = i;
-        while j > 0 && groups[j].group_id < groups[j - 1].group_id {
-            groups.swap(j, j - 1);
-            j -= 1;
-        }
-    }
+    super::placement::groups::sort_group_bounds(&mut groups);
 
     let total_primary = max_p + options.padding * 2.0;
     let total_secondary = cursor_s + options.padding;

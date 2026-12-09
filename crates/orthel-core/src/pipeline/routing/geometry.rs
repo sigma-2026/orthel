@@ -2,12 +2,11 @@
 //! multi-hop dummy-corridor polylines, nested self-loops, obstacle avoidance,
 //! edge label placement, and collinear simplification.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::geom::math::{abs_f32, EPS};
 use crate::geom::Rect;
-use crate::index::sort::sort_by;
+use crate::index::sort::sort_usize_by;
 use crate::model::{Direction, NodePlacement, Point, PortPlacement, PortSide};
 
 const OBSTACLE_EPS: f32 = 0.25;
@@ -24,8 +23,8 @@ pub(crate) struct NodeSpatialIndex {
 
 impl NodeSpatialIndex {
     pub(crate) fn build(nodes: &[NodePlacement]) -> Self {
-        let mut by_x: Vec<usize> = (0..nodes.len()).collect();
-        sort_by(&mut by_x, |&a, &b| {
+        let mut by_x: Vec<usize> = crate::index::sort::iota(nodes.len());
+        sort_usize_by(&mut by_x, &mut |a, b| {
             crate::geom::math::cmp_f32(nodes[a].x, nodes[b].x)
         });
         let mut max_right = Vec::with_capacity(by_x.len());
@@ -104,36 +103,140 @@ pub(crate) fn resolve_endpoint(
         let p = &placed_ports[pid as usize];
         return (Point::new(p.x, p.y), p.side);
     }
-    let pt = match fallback_side {
-        PortSide::North => Point::new(node.x + node.width * slot_t, node.y),
-        PortSide::South => Point::new(node.x + node.width * slot_t, node.y + node.height),
-        PortSide::East => Point::new(node.x + node.width, node.y + node.height * slot_t),
-        PortSide::West | PortSide::Auto => Point::new(node.x, node.y + node.height * slot_t),
-    };
-    (pt, fallback_side)
+    let (x, y) = crate::pipeline::placement::ports::boundary_point(node, fallback_side, slot_t);
+    (Point::new(x, y), fallback_side)
 }
 
-/// Route a self-loop around the node's outer perimeter with distinct margin per loop slot.
+/// Resolve both source and target anchors/sides for an edge (routing portless self-loops
+/// on the perpendicular North/East side so they never displace main-flow edges).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_edge_endpoints(
+    orig: &crate::model::Edge,
+    placed_nodes: &[NodePlacement],
+    placed_ports: &[PortPlacement],
+    direction: Direction,
+    reversed: bool,
+    src_t: f32,
+    tgt_t: f32,
+) -> (Point, PortSide, Point, PortSide) {
+    let src_idx = orig.source_node as usize;
+    let tgt_idx = orig.target_node as usize;
+    let (src_fb, st, tgt_fb, tt) = if src_idx == tgt_idx {
+        let side = if direction.is_horizontal() {
+            PortSide::North
+        } else {
+            PortSide::East
+        };
+        (side, 0.35_f32, side, 0.65_f32)
+    } else {
+        (
+            default_source_side(direction, reversed),
+            src_t,
+            default_target_side(direction, reversed),
+            tgt_t,
+        )
+    };
+    let (sa, ss) = resolve_endpoint(
+        &placed_nodes[src_idx],
+        orig.source_port,
+        placed_ports,
+        src_fb,
+        st,
+    );
+    let (ea, es) = resolve_endpoint(
+        &placed_nodes[tgt_idx],
+        orig.target_port,
+        placed_ports,
+        tgt_fb,
+        tt,
+    );
+    (sa, ss, ea, es)
+}
+
+/// Route a self-loop strictly around the node's outer perimeter without ever
+/// penetrating the node's interior, for any `(start_side, end_side)` combination.
+#[inline(never)]
 pub(crate) fn route_self_loop(
     node: &NodePlacement,
     start: Point,
+    start_side: PortSide,
     end: Point,
+    end_side: PortSide,
     margin: f32,
 ) -> Vec<Point> {
-    let top_y = node.y - margin;
-    let right_x = node.x + node.width + margin;
-    vec![
-        start,
-        Point::new(right_x, start.y),
-        Point::new(right_x, top_y),
-        Point::new(end.x, top_y),
-        end,
-    ]
+    let side_idx = |s: PortSide| match s {
+        PortSide::North => 0_usize,
+        PortSide::East | PortSide::Auto => 1,
+        PortSide::South => 2,
+        PortSide::West => 3,
+    };
+    let (x0, x1) = (node.x - margin, node.x + node.width + margin);
+    let (y0, y1) = (node.y - margin, node.y + node.height + margin);
+    let corners = [
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+        Point::new(x0, y0),
+    ];
+    let si = side_idx(start_side);
+    let ei = side_idx(if end_side == PortSide::Auto {
+        PortSide::West
+    } else {
+        end_side
+    });
+    let proj = |pt: Point, idx: usize| match idx {
+        0 => Point::new(pt.x, y0),
+        1 => Point::new(x1, pt.y),
+        2 => Point::new(pt.x, y1),
+        _ => Point::new(x0, pt.y),
+    };
+    let (s_out, e_out) = (proj(start, si), proj(end, ei));
+
+    let mut pts = Vec::with_capacity(7);
+    pts.push(start);
+    pts.push(s_out);
+
+    if si == ei && abs_f32(s_out.x - e_out.x) < EPS && abs_f32(s_out.y - e_out.y) < EPS {
+        let corner = corners[match si {
+            3 => 3,
+            2 => 1,
+            _ => 0,
+        }];
+        pts.push(corner);
+        pts.push(if si == 1 || si == 3 {
+            Point::new(end.x, corner.y)
+        } else {
+            Point::new(corner.x, end.y)
+        });
+        pts.push(end);
+        return pts;
+    }
+
+    if si != ei {
+        let fwd = (ei + 4 - si) % 4;
+        let rev = (si + 4 - ei) % 4;
+        let use_fwd = fwd < rev || (fwd == rev && si == 3);
+        let mut cur = si;
+        while cur != ei {
+            if use_fwd {
+                pts.push(corners[cur]);
+                cur = (cur + 1) % 4;
+            } else {
+                cur = (cur + 3) % 4;
+                pts.push(corners[cur]);
+            }
+        }
+    }
+
+    pts.push(e_out);
+    pts.push(end);
+    pts
 }
 
 /// Returns `true` when `side` faces perpendicular to the primary flow axis.
 #[inline]
-pub(super) const fn is_perpendicular_side(side: PortSide, horizontal: bool) -> bool {
+pub(crate) const fn is_perpendicular_side(side: PortSide, horizontal: bool) -> bool {
     if horizontal {
         matches!(side, PortSide::North | PortSide::South)
     } else {
@@ -161,21 +264,12 @@ pub(crate) fn append_channel_hop(
     track_coord: f32,
     horizontal: bool,
 ) {
-    if horizontal {
-        if abs_f32(a.y - b.y) < EPS {
-            out.push(b);
-        } else {
-            out.push(Point::new(track_coord, a.y));
-            out.push(Point::new(track_coord, b.y));
-            out.push(b);
-        }
-    } else if abs_f32(a.x - b.x) < EPS {
-        out.push(b);
-    } else {
-        out.push(Point::new(a.x, track_coord));
-        out.push(Point::new(b.x, track_coord));
-        out.push(b);
+    let (sa, sb) = if horizontal { (a.y, b.y) } else { (a.x, b.x) };
+    if abs_f32(sa - sb) >= EPS {
+        out.push(super::pt_ps(track_coord, sa, horizontal));
+        out.push(super::pt_ps(track_coord, sb, horizontal));
     }
+    out.push(b);
 }
 
 /// Returns `true` when axis-aligned segment `a -> b` strictly penetrates the open interior of `node`.
@@ -201,8 +295,20 @@ pub(super) fn segment_intersects_node_interior(a: Point, b: Point, node: &NodePl
     }
 }
 
-/// Detour any orthogonal segment that cuts through the interior of an unrelated node
-/// (`idx != src_idx && idx != tgt_idx`) while preserving strict 90-degree geometry.
+#[inline]
+fn point_strictly_inside(pt: Point, node: &NodePlacement) -> bool {
+    node.width > OBSTACLE_EPS * 2.0
+        && node.height > OBSTACLE_EPS * 2.0
+        && pt.x > node.x + OBSTACLE_EPS
+        && pt.x < node.x + node.width - OBSTACLE_EPS
+        && pt.y > node.y + OBSTACLE_EPS
+        && pt.y < node.y + node.height - OBSTACLE_EPS
+}
+
+/// Detour any orthogonal segment that cuts through the interior of any node
+/// (including source/target nodes unless the anchor itself is a `FixedPosition`
+/// interior port) while preserving strict 90-degree geometry.
+#[inline(never)]
 pub(crate) fn avoid_node_obstacles(
     mut pts: Vec<Point>,
     nodes: &[NodePlacement],
@@ -211,10 +317,20 @@ pub(crate) fn avoid_node_obstacles(
     tgt_idx: usize,
     base_clearance: f32,
 ) -> Vec<Point> {
-    if pts.len() < 2 || nodes.len() <= 2 {
+    if pts.len() < 2 || nodes.is_empty() {
         return pts;
     }
     let clearance = base_clearance.clamp(2.0, 10.0);
+    let exempt_src = if point_strictly_inside(pts[0], &nodes[src_idx]) {
+        src_idx
+    } else {
+        usize::MAX
+    };
+    let exempt_tgt = if point_strictly_inside(pts[pts.len() - 1], &nodes[tgt_idx]) {
+        tgt_idx
+    } else {
+        usize::MAX
+    };
 
     for _ in 0..8 {
         let mut changed = false;
@@ -232,23 +348,8 @@ pub(crate) fn avoid_node_obstacles(
                 continue;
             }
 
-            // Query only nodes whose X span overlaps this segment in O(log V + k).
-            let mut hit: Option<Rect> = None;
-            let qx0 = a.x.min(b.x) - OBSTACLE_EPS;
-            let qx1 = a.x.max(b.x) + OBSTACLE_EPS;
-            spatial.query_x(nodes, qx0, qx1, &mut |idx, node| {
-                if idx != src_idx && idx != tgt_idx && segment_intersects_node_interior(a, b, node)
-                {
-                    let r = Rect::from_xywh(node.x, node.y, node.width, node.height);
-                    match &mut hit {
-                        Some(acc) => acc.expand(r),
-                        None => hit = Some(r),
-                    }
-                }
-                false
-            });
-
-            let Some(obs) = hit else {
+            let Some(obs) = query_seg_hit(a, b, nodes, spatial, exempt_src, exempt_tgt, false)
+            else {
                 next.push(b);
                 continue;
             };
@@ -269,8 +370,8 @@ pub(crate) fn avoid_node_obstacles(
                 span1,
                 nodes,
                 spatial,
-                src_idx,
-                tgt_idx,
+                exempt_src,
+                exempt_tgt,
             );
             let p_hi = find_clear_line(
                 horizontal,
@@ -280,8 +381,8 @@ pub(crate) fn avoid_node_obstacles(
                 span1,
                 nodes,
                 spatial,
-                src_idx,
-                tgt_idx,
+                exempt_src,
+                exempt_tgt,
             );
             let detour = if abs_f32(p_lo - c_perp) <= abs_f32(p_hi - c_perp) {
                 p_lo
@@ -322,6 +423,35 @@ pub(crate) fn avoid_node_obstacles(
     pts
 }
 
+#[inline(never)]
+fn query_seg_hit(
+    a: Point,
+    b: Point,
+    nodes: &[NodePlacement],
+    spatial: &NodeSpatialIndex,
+    exempt_src: usize,
+    exempt_tgt: usize,
+    first_only: bool,
+) -> Option<Rect> {
+    let mut hit: Option<Rect> = None;
+    let qx0 = a.x.min(b.x) - OBSTACLE_EPS;
+    let qx1 = a.x.max(b.x) + OBSTACLE_EPS;
+    spatial.query_x(nodes, qx0, qx1, &mut |idx, node| {
+        if idx != exempt_src && idx != exempt_tgt && segment_intersects_node_interior(a, b, node) {
+            let r = Rect::from_xywh(node.x, node.y, node.width, node.height);
+            match &mut hit {
+                Some(acc) => acc.expand(r),
+                None => hit = Some(r),
+            }
+            if first_only {
+                return true;
+            }
+        }
+        false
+    });
+    hit
+}
+
 #[allow(clippy::too_many_arguments)]
 fn find_clear_line(
     horizontal: bool,
@@ -335,30 +465,12 @@ fn find_clear_line(
     tgt_idx: usize,
 ) -> f32 {
     for _ in 0..16 {
-        let mut blocker: Option<Rect> = None;
-        let (p0, p1, qx0, qx1) = if horizontal {
-            (
-                Point::new(span0, coord),
-                Point::new(span1, coord),
-                span0 - OBSTACLE_EPS,
-                span1 + OBSTACLE_EPS,
-            )
+        let (p0, p1) = if horizontal {
+            (Point::new(span0, coord), Point::new(span1, coord))
         } else {
-            (
-                Point::new(coord, span0),
-                Point::new(coord, span1),
-                coord - OBSTACLE_EPS,
-                coord + OBSTACLE_EPS,
-            )
+            (Point::new(coord, span0), Point::new(coord, span1))
         };
-        spatial.query_x(nodes, qx0, qx1, &mut |idx, node| {
-            if idx != src_idx && idx != tgt_idx && segment_intersects_node_interior(p0, p1, node) {
-                blocker = Some(Rect::from_xywh(node.x, node.y, node.width, node.height));
-                return true;
-            }
-            false
-        });
-        let Some(b) = blocker else {
+        let Some(b) = query_seg_hit(p0, p1, nodes, spatial, src_idx, tgt_idx, true) else {
             return coord;
         };
         coord = if horizontal {
@@ -376,59 +488,197 @@ fn find_clear_line(
     coord
 }
 
-/// Place a rectangular edge label `(label_w, label_h)` along `points`, avoiding all
-/// placed nodes and any previously placed edge labels.
-pub(crate) fn place_edge_label(
-    points: &[Point],
+/// Place edge labels for all routed edges in a second pass after every edge's
+/// final orthogonal polyline is known, avoiding nodes, previously placed labels,
+/// and all edge segments across all four cardinal directions with a tight visual gap.
+#[inline(never)]
+pub(crate) fn place_all_edge_labels(
+    routes: &mut [crate::model::EdgeRoute],
+    orig_edges: &[crate::model::Edge],
+    orig_indices: Option<&[usize]>,
+    nodes: &[NodePlacement],
+    spatial: &NodeSpatialIndex,
+    edge_spacing: f32,
+) {
+    // Place labels on shorter, more constrained edges first (e.g. direct 2-point edges)
+    // so long multi-segment feedback corridors cannot steal a direct edge's only clean slot.
+    let mut order: Vec<usize> = crate::index::sort::iota(routes.len());
+    sort_usize_by(&mut order, &mut |a, b| {
+        routes[a]
+            .points
+            .len()
+            .cmp(&routes[b].points.len())
+            .then_with(|| a.cmp(&b))
+    });
+    let mut placed_labels: Vec<Rect> = Vec::new();
+    for i in order {
+        let orig_idx = orig_indices.map_or(i, |map| map[i]);
+        let orig = &orig_edges[orig_idx];
+        if orig.label_width <= 0.0 || orig.label_height <= 0.0 {
+            continue;
+        }
+        let pos = place_edge_label(
+            i,
+            routes,
+            orig.label_width,
+            orig.label_height,
+            orig.label_placement,
+            nodes,
+            spatial,
+            &placed_labels,
+            edge_spacing,
+        );
+        placed_labels.push(Rect::from_xywh(
+            pos.x,
+            pos.y,
+            orig.label_width,
+            orig.label_height,
+        ));
+        routes[i].label_pos = Some(pos);
+    }
+}
+
+/// Place a rectangular edge label `(label_w, label_h)` along `routes[route_idx]`,
+/// searching all 4 directions around the edge's best segments to avoid nodes,
+/// previously placed labels, and all routed edge segments while staying snug to the line.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn place_edge_label(
+    route_idx: usize,
+    routes: &[crate::model::EdgeRoute],
     label_w: f32,
     label_h: f32,
+    placement: crate::model::LabelPlacement,
     nodes: &[NodePlacement],
     spatial: &NodeSpatialIndex,
     placed_labels: &[Rect],
-    gap: f32,
+    edge_spacing: f32,
 ) -> Point {
+    let points = &routes[route_idx].points;
     if points.is_empty() {
         return Point::default();
     }
 
-    // Pick the longest orthogonal segment as the primary anchor.
-    let mut best_a = points[0];
-    let mut best_b = *points.last().unwrap_or(&points[0]);
-    let mut best_len = -1.0_f32;
-    for seg in points.windows(2) {
-        let len = abs_f32(seg[1].x - seg[0].x) + abs_f32(seg[1].y - seg[0].y);
-        if len > best_len {
-            best_len = len;
-            best_a = seg[0];
-            best_b = seg[1];
+    // Collect up to 2 primary candidate segments (ordered by preference).
+    let mut segs: [(Point, Point, f32); 2] = [
+        (points[0], *points.last().unwrap_or(&points[0]), 0.0),
+        (points[0], points[0], -1.0),
+    ];
+    let mut seg_count = 1_usize;
+
+    if placement == crate::model::LabelPlacement::Tail && points.len() >= 2 {
+        segs[0] = (points[0], points[1], 1.0);
+    } else if placement == crate::model::LabelPlacement::Head && points.len() >= 2 {
+        segs[0] = (points[points.len() - 2], points[points.len() - 1], 1.0);
+    } else {
+        let mut best_len = -1.0_f32;
+        let mut second_len = -1.0_f32;
+        for seg in points.windows(2) {
+            let len = abs_f32(seg[1].x - seg[0].x) + abs_f32(seg[1].y - seg[0].y);
+            if len > best_len {
+                second_len = best_len;
+                segs[1] = segs[0];
+                best_len = len;
+                segs[0] = (seg[0], seg[1], len);
+            } else if len > second_len {
+                second_len = len;
+                segs[1] = (seg[0], seg[1], len);
+            }
+        }
+        if second_len >= 16.0 {
+            seg_count = 2;
         }
     }
 
-    let is_horiz = abs_f32(best_a.y - best_b.y) <= EPS;
-    let margin = gap.max(4.0);
+    // Crisp visual attachment gap (~4px) so labels feel clearly bound to their edge.
+    let margin = crate::geom::math::clamp_f32(edge_spacing * 0.35, 3.0, 5.0);
     let step_x = label_w * 0.5 + margin;
     let step_y = label_h * 0.5 + margin;
-
     let fracs = [0.5_f32, 0.35, 0.65, 0.2, 0.8];
-    let rings: [f32; 7] = [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0];
 
-    for &ring in &rings {
-        for &t in &fracs {
-            let ax = best_a.x + (best_b.x - best_a.x) * t;
-            let ay = best_a.y + (best_b.y - best_a.y) * t;
-            let (cx, cy) = if is_horiz {
-                (ax, ay + ring * step_y)
-            } else {
-                (ax + ring * step_x, ay)
-            };
-            let cand = Rect::from_xywh(cx - label_w * 0.5, cy - label_h * 0.5, label_w, label_h);
-            if !rect_overlaps_any(cand, nodes, spatial, placed_labels) {
-                return Point::new(cand.min_x, cand.min_y);
+    let mut best_pos: Option<Point> = None;
+    let mut best_cost = u32::MAX;
+
+    for (seg_rank, &(a, b, _)) in segs[..seg_count].iter().enumerate() {
+        let is_horiz = abs_f32(a.y - b.y) <= EPS;
+        // 4 cardinal offsets around the anchor point, plus 2nd/3rd outward rings as fallback.
+        let offsets: [(f32, f32, u32); 8] = if is_horiz {
+            [
+                (0.0, -step_y, 0),       // above (snug)
+                (0.0, step_y, 1),        // below (snug)
+                (-step_x, 0.0, 2),       // left
+                (step_x, 0.0, 2),        // right
+                (0.0, -step_y * 2.0, 4), // above ring 2
+                (0.0, step_y * 2.0, 4),  // below ring 2
+                (0.0, -step_y * 3.0, 6), // above ring 3
+                (0.0, step_y * 3.0, 6),  // below ring 3
+            ]
+        } else {
+            [
+                (step_x, 0.0, 0),        // right (snug)
+                (-step_x, 0.0, 1),       // left (snug)
+                (0.0, -step_y, 2),       // above
+                (0.0, step_y, 2),        // below
+                (step_x * 2.0, 0.0, 4),  // right ring 2
+                (-step_x * 2.0, 0.0, 4), // left ring 2
+                (step_x * 3.0, 0.0, 6),  // right ring 3
+                (-step_x * 3.0, 0.0, 6), // left ring 3
+            ]
+        };
+
+        for &(ox, oy, ring_cost) in &offsets {
+            for (f_idx, &raw_t) in fracs.iter().enumerate() {
+                let t = match placement {
+                    crate::model::LabelPlacement::Tail => raw_t * 0.5,
+                    crate::model::LabelPlacement::Head => 1.0 - raw_t * 0.5,
+                    crate::model::LabelPlacement::Center => raw_t,
+                };
+                let ax = a.x + (b.x - a.x) * t;
+                let ay = a.y + (b.y - a.y) * t;
+                let cand = Rect::from_xywh(
+                    ax + ox - label_w * 0.5,
+                    ay + oy - label_h * 0.5,
+                    label_w,
+                    label_h,
+                );
+                if rect_overlaps_any(cand, nodes, spatial, placed_labels) {
+                    continue;
+                }
+                let edge_hits = count_edge_overlaps(cand, routes);
+                let cross_other = if ring_cost >= 4 {
+                    // Penalize jumping across another edge to sit on its far side.
+                    let bridge = Rect {
+                        min_x: cand.min_x.min(ax),
+                        max_x: cand.max_x.max(ax),
+                        min_y: cand.min_y.min(ay),
+                        max_y: cand.max_y.max(ay),
+                    };
+                    count_edge_overlaps(bridge, routes).saturating_sub(1)
+                } else {
+                    0
+                };
+                let cost = edge_hits * 1000
+                    + cross_other * 400
+                    + (seg_rank as u32) * 40
+                    + ring_cost * 10
+                    + (f_idx as u32);
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_pos = Some(Point::new(cand.min_x, cand.min_y));
+                    if cost == 0 {
+                        return Point::new(cand.min_x, cand.min_y);
+                    }
+                }
             }
         }
     }
 
+    if let Some(pos) = best_pos {
+        return pos;
+    }
+
     // Guaranteed obstacle-free fallback: stack below the lowest obstacle.
+    let (best_a, best_b, _) = segs[0];
     let mut max_y = (best_a.y + best_b.y) * 0.5;
     for n in nodes {
         if n.y + n.height > max_y {
@@ -442,6 +692,38 @@ pub(crate) fn place_edge_label(
     }
     let anchor_x = ((best_a.x + best_b.x) * 0.5 - label_w * 0.5).max(0.0);
     Point::new(anchor_x, max_y + margin)
+}
+
+/// Count how many routed orthogonal edge segments intersect `cand` (inflated by 1.5px
+/// stroke clearance so labels never touch or graze any line).
+fn count_edge_overlaps(cand: Rect, routes: &[crate::model::EdgeRoute]) -> u32 {
+    let pad = 1.5_f32;
+    let rx0 = cand.min_x - pad;
+    let rx1 = cand.max_x + pad;
+    let ry0 = cand.min_y - pad;
+    let ry1 = cand.max_y + pad;
+    let mut hits = 0_u32;
+
+    for route in routes {
+        for seg in route.points.windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            if abs_f32(a.y - b.y) <= EPS {
+                let sx0 = a.x.min(b.x);
+                let sx1 = a.x.max(b.x);
+                if a.y > ry0 && a.y < ry1 && sx1 > rx0 && sx0 < rx1 {
+                    hits += 1;
+                }
+            } else if abs_f32(a.x - b.x) <= EPS {
+                let sy0 = a.y.min(b.y);
+                let sy1 = a.y.max(b.y);
+                if a.x > rx0 && a.x < rx1 && sy1 > ry0 && sy0 < ry1 {
+                    hits += 1;
+                }
+            }
+        }
+    }
+    hits
 }
 
 fn rect_overlaps_any(
@@ -480,35 +762,60 @@ fn rects_overlap(a: Rect, b: Rect) -> bool {
 
 /// Remove consecutive duplicate and collinear redundant points while preserving
 /// strict 90-degree orthogonal segments.
+#[inline(never)]
 pub(crate) fn simplify_orthogonal(points: Vec<Point>) -> Vec<Point> {
-    let mut dedup: Vec<Point> = Vec::with_capacity(points.len());
+    let mut out: Vec<Point> = Vec::with_capacity(points.len());
     for pt in points {
-        if let Some(&last) = dedup.last() {
+        if let Some(&last) = out.last() {
             if abs_f32(last.x - pt.x) < EPS && abs_f32(last.y - pt.y) < EPS {
                 continue;
             }
         }
-        dedup.push(pt);
-    }
-
-    if dedup.len() <= 2 {
-        return dedup;
-    }
-
-    let mut out: Vec<Point> = Vec::with_capacity(dedup.len());
-    out.push(dedup[0]);
-    for i in 1..(dedup.len() - 1) {
-        let a = *out.last().unwrap();
-        let b = dedup[i];
-        let c = dedup[i + 1];
-        let same_x = abs_f32(a.x - b.x) < EPS && abs_f32(b.x - c.x) < EPS;
-        let same_y = abs_f32(a.y - b.y) < EPS && abs_f32(b.y - c.y) < EPS;
-        if !(same_x || same_y) {
-            out.push(b);
+        let len = out.len();
+        if len >= 2 {
+            let a = out[len - 2];
+            let b = out[len - 1];
+            let same_x = abs_f32(a.x - b.x) < EPS && abs_f32(b.x - pt.x) < EPS;
+            let same_y = abs_f32(a.y - b.y) < EPS && abs_f32(b.y - pt.y) < EPS;
+            if same_x || same_y {
+                out[len - 1] = pt;
+                continue;
+            }
         }
+        out.push(pt);
     }
-    out.push(*dedup.last().unwrap());
     out
+}
+
+/// Shared edge-route finalizer: simplifies orthogonal polyline and optionally detours
+/// around unrelated node obstacles. Edge labels are placed afterward via
+/// [`place_all_edge_labels`] once all edge polylines are finalized.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finalize_edge_route(
+    edge_id: u32,
+    was_reversed: bool,
+    raw_points: Vec<Point>,
+    nodes: &[NodePlacement],
+    spatial: &NodeSpatialIndex,
+    src_idx: usize,
+    tgt_idx: usize,
+    clearance: f32,
+    skip_avoid: bool,
+) -> crate::model::EdgeRoute {
+    let simplified = simplify_orthogonal(raw_points);
+    let polyline = if skip_avoid {
+        simplified
+    } else {
+        avoid_node_obstacles(simplified, nodes, spatial, src_idx, tgt_idx, clearance)
+    };
+
+    crate::model::EdgeRoute {
+        id: edge_id,
+        points: polyline,
+        was_reversed,
+        label_pos: None,
+    }
 }
 
 #[cfg(test)]

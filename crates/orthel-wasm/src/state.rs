@@ -37,6 +37,14 @@ impl ResultStore {
         *self.inner.get() = bytes;
     }
 
+    /// Clear and release any stored response buffer.
+    ///
+    /// # Safety
+    /// Caller must ensure no concurrent reads or writes are active.
+    pub(crate) unsafe fn clear(&self) {
+        *self.inner.get() = Vec::new();
+    }
+
     /// Return the pointer to the stored response buffer.
     ///
     /// # Safety

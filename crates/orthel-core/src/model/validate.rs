@@ -34,12 +34,21 @@ fn is_non_negative_finite(v: f32) -> bool {
 }
 
 fn validate_options(options: &LayoutOptions) -> Result<(), OrthelError> {
-    if !is_non_negative_finite(options.node_spacing)
-        || !is_non_negative_finite(options.layer_spacing)
-        || !is_non_negative_finite(options.edge_spacing)
-        || !is_non_negative_finite(options.padding)
-        || !is_non_negative_finite(options.group_padding)
-        || !options.stability_weight.is_finite()
+    let vals = [
+        options.node_spacing,
+        options.layer_spacing,
+        options.edge_spacing,
+        options.padding,
+        options.group_padding,
+        options.group_padding_top,
+        options.aspect_ratio,
+    ];
+    for v in vals {
+        if !is_non_negative_finite(v) {
+            return Err(OrthelError::InvalidOptions);
+        }
+    }
+    if !options.stability_weight.is_finite()
         || !(0.0..=1.0).contains(&options.stability_weight)
         || options.crossing_sweeps > MAX_CROSSING_SWEEPS
     {

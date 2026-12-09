@@ -28,3 +28,39 @@ impl fmt::Display for AbiError {
 
 #[cfg(feature = "std")]
 impl std::error::Error for AbiError {}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+
+    use super::*;
+
+    #[test]
+    fn every_variant_renders_a_distinct_message_naming_the_problem() {
+        let cases = [
+            (AbiError::UnexpectedEof, "unexpected end"),
+            (AbiError::InvalidMagic, "invalid OTHL magic"),
+            (AbiError::InvalidDiscriminant, "invalid enum discriminant"),
+        ];
+
+        let mut seen: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+        for (err, needle) in cases {
+            let msg = format!("{err}");
+            assert!(msg.contains(needle), "`{msg}` should mention `{needle}`");
+            assert!(!seen.contains(&msg), "duplicate message `{msg}`");
+            seen.push(msg);
+        }
+
+        // The version variant must surface the offending version number.
+        let msg = format!("{}", AbiError::UnsupportedVersion(99));
+        assert!(
+            msg.contains("99"),
+            "message must name the bad version: {msg}"
+        );
+        assert!(
+            !seen.contains(&msg),
+            "version message must not collide with others"
+        );
+        assert_eq!(seen.len() + 1, 4, "all four variants must be exercised");
+    }
+}

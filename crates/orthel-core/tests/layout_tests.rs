@@ -227,6 +227,7 @@ fn lightweight_group_and_fixed_position_ports() {
             target_port: None,
             label_width: 0.0,
             label_height: 0.0,
+            label_placement: orthel_core::LabelPlacement::Center,
         }],
         previous_layout: None,
         groups: vec![],
@@ -671,4 +672,89 @@ fn hub_1to25_and_wide_fanout_fanin_have_zero_orthogonal_segment_crossings() {
             "tree-wide-fanout-fanin ({dir:?}) must have 0 orthogonal segment crossings, got {crossings}"
         );
     }
+}
+
+#[test]
+fn group_padding_top_aspect_ratio_model_order_fixed_ratio_and_head_tail_labels() {
+    // 1. Asymmetric group_padding_top (header bar clearance) + FixedRatio port + Head/Tail labels
+    let mut n0 = Node::new(0, 120.0, 60.0).with_group(1);
+    n0.port_constraint = PortConstraint::FixedRatio;
+    let n1 = Node::new(1, 120.0, 60.0).with_group(1);
+    let p0 = Port::new(0, 0, PortSide::East, 0).with_offset(0.25, 0.0);
+    let g = Graph {
+        nodes: vec![n0, n1],
+        ports: vec![p0],
+        edges: vec![
+            Edge::new(0, 0, 1)
+                .with_label(40.0, 14.0)
+                .with_label_placement(orthel_core::LabelPlacement::Tail),
+            Edge::new(1, 0, 1)
+                .with_label(40.0, 14.0)
+                .with_label_placement(orthel_core::LabelPlacement::Head),
+        ],
+        ..Graph::default()
+    };
+    let opts = LayoutOptions {
+        group_padding: 16.0,
+        group_padding_top: 44.0,
+        ..LayoutOptions::default()
+    };
+    let res = layout(&g, &opts).expect("extended layout should succeed");
+    let gb = &res.groups[0];
+    let top_gap = res.nodes[0].y - gb.y;
+    let bot_gap = (gb.y + gb.height) - (res.nodes[0].y + res.nodes[0].height);
+    assert!(
+        (top_gap - 44.0).abs() < 1e-2,
+        "expected top_gap 44, got {top_gap}"
+    );
+    assert!(
+        (bot_gap - 16.0).abs() < 1e-2,
+        "expected bot_gap 16, got {bot_gap}"
+    );
+    assert!((res.ports[0].y - (res.nodes[0].y + 15.0)).abs() < 1e-2);
+    let tail_x = res.edges[0].label_pos.expect("tail label").x;
+    let head_x = res.edges[1].label_pos.expect("head label").x;
+    assert!(
+        tail_x < head_x,
+        "tail ({tail_x}) should be left of head ({head_x})"
+    );
+
+    // 2. 2D aspect_ratio component packing produces wider/shorter canvas than 1D vertical stack
+    let comps_graph = Graph {
+        nodes: (0..9).map(|i| Node::new(i, 100.0, 50.0)).collect(),
+        ..Graph::default()
+    };
+    let stack_1d = layout(&comps_graph, &LayoutOptions::default()).expect("1d");
+    let pack_2d = layout(
+        &comps_graph,
+        &LayoutOptions {
+            aspect_ratio: 1.6,
+            ..LayoutOptions::default()
+        },
+    )
+    .expect("2d");
+    assert_no_node_overlap(&pack_2d.nodes);
+    assert!(pack_2d.width > stack_1d.width && pack_2d.height < stack_1d.height);
+
+    // 3. preserve_model_order keeps real nodes in strict declaration order even when edges cross
+    let crossed = Graph {
+        nodes: vec![
+            Node::new(0, 80.0, 40.0),
+            Node::new(1, 80.0, 40.0),
+            Node::new(2, 80.0, 40.0),
+            Node::new(3, 80.0, 40.0),
+        ],
+        edges: vec![Edge::new(0, 0, 3), Edge::new(1, 1, 2), Edge::new(2, 1, 3)],
+        ..Graph::default()
+    };
+    let preserved = layout(
+        &crossed,
+        &LayoutOptions {
+            preserve_model_order: true,
+            ..LayoutOptions::default()
+        },
+    )
+    .expect("model order");
+    assert!(preserved.nodes[0].y < preserved.nodes[1].y);
+    assert!(preserved.nodes[2].y < preserved.nodes[3].y);
 }

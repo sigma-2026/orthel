@@ -6,6 +6,7 @@ Cargo.lock
 # Node / pnpm / TypeScript
 node_modules/
 dist/
+dist-site/
 build/
 .turbo/
 *.tsbuildinfo

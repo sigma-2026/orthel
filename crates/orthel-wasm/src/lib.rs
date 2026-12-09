@@ -14,7 +14,6 @@ extern crate alloc;
 mod alloc_wasm;
 mod state;
 
-use alloc::vec::Vec;
 use core::slice;
 
 use state::ResultStore;
@@ -29,12 +28,16 @@ pub extern "C" fn orthel_abi_version() -> u32 {
 }
 
 /// Allocate `len` bytes inside WASM linear memory for host-to-guest input writing.
+/// Returns a null pointer on OOM instead of trapping the WASM instance.
 #[no_mangle]
 pub extern "C" fn orthel_alloc(len: usize) -> *mut u8 {
-    let mut buf = Vec::<u8>::with_capacity(len);
-    let ptr = buf.as_mut_ptr();
-    core::mem::forget(buf);
-    ptr
+    if len == 0 {
+        return core::ptr::NonNull::<u8>::dangling().as_ptr();
+    }
+    let Ok(layout) = core::alloc::Layout::from_size_align(len, 1) else {
+        return core::ptr::null_mut();
+    };
+    unsafe { alloc::alloc::alloc(layout) }
 }
 
 /// Free a buffer previously allocated by [`orthel_alloc`].
@@ -44,7 +47,9 @@ pub extern "C" fn orthel_alloc(len: usize) -> *mut u8 {
 #[no_mangle]
 pub unsafe extern "C" fn orthel_dealloc(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
-        let _ = Vec::from_raw_parts(ptr, 0, len);
+        if let Ok(layout) = core::alloc::Layout::from_size_align(len, 1) {
+            alloc::alloc::dealloc(ptr, layout);
+        }
     }
 }
 
@@ -58,15 +63,18 @@ pub unsafe extern "C" fn orthel_dealloc(ptr: *mut u8, len: usize) {
 #[no_mangle]
 pub unsafe extern "C" fn orthel_layout(ptr: *const u8, len: usize) -> u32 {
     if ptr.is_null() || len == 0 {
+        LAST_RESULT.clear();
         return STATUS_ABI_ERROR;
     }
 
     let input = slice::from_raw_parts(ptr, len);
     let Ok((graph, options)) = orthel_abi::decode_request(input) else {
+        LAST_RESULT.clear();
         return STATUS_ABI_ERROR;
     };
 
     let Ok(result) = orthel_core::layout(&graph, &options) else {
+        LAST_RESULT.clear();
         return STATUS_LAYOUT_ERROR;
     };
 
@@ -115,5 +123,42 @@ mod tests {
 
             assert_eq!(orthel_layout(core::ptr::null(), 0), STATUS_ABI_ERROR);
         }
+    }
+
+    #[test]
+    fn alloc_zero_returns_dangling_and_layout_rejects_bad_input() {
+        // A zero-length allocation must return a non-null dangling pointer and must not abort.
+        let empty = orthel_alloc(0);
+        assert!(!empty.is_null(), "zero-length alloc must not return null");
+        unsafe { orthel_dealloc(empty, 0) };
+
+        // Garbage input must surface ABI_ERROR, not trap.
+        let garbage = [0xAA_u8; 12];
+        unsafe {
+            let ptr = orthel_alloc(garbage.len());
+            core::ptr::copy_nonoverlapping(garbage.as_ptr(), ptr, garbage.len());
+            assert_eq!(orthel_layout(ptr, garbage.len()), STATUS_ABI_ERROR);
+            orthel_dealloc(ptr, garbage.len());
+        }
+
+        // Structurally valid OTHL that fails graph validation must surface LAYOUT_ERROR.
+        let bad_graph = Graph {
+            nodes: vec![Node::new(1, -10.0, 40.0)],
+            ..Graph::default()
+        };
+        let req = orthel_abi::encode_request(&bad_graph, &LayoutOptions::default());
+        unsafe {
+            let ptr = orthel_alloc(req.len());
+            core::ptr::copy_nonoverlapping(req.as_ptr(), ptr, req.len());
+            assert_eq!(orthel_layout(ptr, req.len()), STATUS_LAYOUT_ERROR);
+            orthel_dealloc(ptr, req.len());
+        }
+
+        // A failed call must leave no stale result behind.
+        assert_eq!(
+            orthel_result_len(),
+            0,
+            "failed layout must clear the result buffer"
+        );
     }
 }

@@ -17,18 +17,10 @@ use crate::spec::{
 /// Encode a [`LayoutResult`] into an `OTHL` v1 binary response buffer.
 #[must_use]
 pub fn encode_response(result: &LayoutResult) -> Vec<u8> {
-    let total_points: usize = result.edges.iter().map(|e| e.points.len()).sum();
-    let total_labels: usize = result
-        .edges
-        .iter()
-        .filter(|e| e.label_pos.is_some())
-        .count();
     let capacity = RESP_HEADER_BYTES
         + result.nodes.len() * RESP_NODE_BYTES
         + result.ports.len() * RESP_PORT_BYTES
-        + result.edges.len() * RESP_EDGE_HEADER_BYTES
-        + total_points * RESP_POINT_BYTES
-        + total_labels * RESP_LABEL_POS_BYTES
+        + result.edges.len() * 32
         + result.groups.len() * RESP_GROUP_BYTES;
     let mut w = ByteWriter::with_capacity(capacity);
 
