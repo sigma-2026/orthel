@@ -490,8 +490,7 @@ function renderScene(scene, opts) {
   );
   applyViewportTransform();
   els.hudLayout.textContent = scene.layoutMs.toFixed(2) + " ms";
-  els.hudCounts.textContent =
-    `${scene.nodes.length} node${scene.nodes.length === 1 ? "" : "s"} · ${scene.edges.length} edge${scene.edges.length === 1 ? "" : "s"}`;
+  els.hudCounts.textContent = `${scene.nodes.length} node${scene.nodes.length === 1 ? "" : "s"} · ${scene.edges.length} edge${scene.edges.length === 1 ? "" : "s"}`;
   els.hudCrossings.textContent = scene.metrics.crossings ?? "—";
   els.hudBends.textContent = countSceneBends(scene.edges);
   els.hudDrift.textContent =
@@ -613,7 +612,7 @@ async function selectScenario(id) {
   const ids = Object.keys(SCENARIOS),
     index = String(ids.indexOf(id) + 1).padStart(2, "0");
   $("folio").textContent =
-    "EXAMPLE " + index + " / " + String(ids.length).padStart(2, "0");
+    "PATCH " + index + " / " + String(ids.length).padStart(2, "0");
   $("canvas-hint").textContent =
     id === "research"
       ? "Drag a step · Scroll to zoom"
@@ -745,6 +744,19 @@ function exportSvg() {
     .forEach((n) => n.removeAttribute("tabindex"));
   const root = clone.querySelector("#world-root");
   if (root) root.removeAttribute("transform");
+  const background = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "rect",
+  );
+  for (const [key, value] of Object.entries({
+    x: b.x - 20,
+    y: b.y - 20,
+    width: w,
+    height: h,
+    fill: "#24212d",
+  }))
+    background.setAttribute(key, String(value));
+  clone.prepend(background);
   const blob = new Blob(
     [`<?xml version="1.0" encoding="UTF-8"?>\n${clone.outerHTML}`],
     {
@@ -770,8 +782,8 @@ function bindEvents() {
   // Build scenario tabs
   els.scenarioTabs.innerHTML = Object.values(SCENARIOS)
     .map(
-      (s) =>
-        `<button class="tab-btn" data-scenario="${s.id}">${thumbnail(s.id)}<span>${esc(s.title)}</span></button>`,
+      (s, i) =>
+        `<button class="tab-btn" data-scenario="${s.id}"><small aria-hidden="true">${String(i + 1).padStart(2, "0")}</small><span>${esc(s.title)}</span>${thumbnail(s.id)}</button>`,
     )
     .join("");
   for (const btn of els.scenarioTabs.querySelectorAll(".tab-btn")) {

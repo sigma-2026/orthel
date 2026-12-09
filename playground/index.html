@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Orthel · Playground</title>
-    <meta name="theme-color" content="#f7f8f4" />
+    <meta name="theme-color" content="#201d28" />
     <link rel="icon" href="./mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./styles.css" />
     <script type="importmap">
@@ -18,77 +18,83 @@
     </script>
   </head>
   <body>
-    <header class="mast">
-      <div class="wrap mast-inner">
-        <div class="identity">
-          <img src="./mark.svg" width="30" height="30" alt="" /><b>orthel</b
-          ><span class="slash">/</span> Playground
-        </div>
-        <nav class="project-links" aria-label="Project links">
-          <a href="https://sigma-2026.github.io/orthel-bench/">Bench</a>
-          <a href="https://github.com/sigma-2026/orthel">GitHub <span aria-hidden="true">↗</span></a>
+    <div class="studio">
+      <aside class="rail">
+        <header class="identity"><b>orthel</b><span>FLOW LAB</span></header>
+        <img
+          class="patch-cover"
+          src="./patch-cover.svg"
+          alt=""
+          width="192"
+          height="124"
+        />
+        <nav class="examples" aria-label="Example library">
+          <h2>Patch library</h2>
+          <div id="scenario-tabs"></div>
         </nav>
-      </div>
-    </header>
-    <main class="wrap studio">
-      <div class="heading">
-        <div>
-          <p class="folio" id="folio">EXAMPLE 01 / 06</p>
-          <h1 id="banner-title">Research agent</h1>
+        <nav class="project-links" aria-label="Project links">
+          <a href="https://sigma-2026.github.io/orthel-bench/">Bench ↗</a
+          ><a href="https://github.com/sigma-2026/orthel">GitHub ↗</a>
+        </nav>
+      </aside>
+      <main class="console">
+        <div class="topline">
+          <span>Playground</span><span class="mobile-brand">orthel</span>
         </div>
-        <div class="actions">
-          <button class="btn action" id="btn-stream" disabled>
-            <span aria-hidden="true">＋</span> Add node
-          </button>
-          <button class="btn" id="open-settings" aria-haspopup="dialog">
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M3 6h7m4 0h3M3 14h2m4 0h8" />
-              <circle cx="12" cy="6" r="2" />
-              <circle cx="7" cy="14" r="2" /></svg
-            ><span>Settings</span>
-          </button>
-        </div>
-      </div>
-      <section class="sheet" aria-label="Interactive graph">
-        <div class="canvas-stage" id="canvas-stage">
-          <svg
-            id="viewport-svg"
-            aria-label="Workflow diagram"
-            role="group"
-          ></svg>
-          <p id="engine-error" role="alert" hidden></p>
-          <output id="node-inspector" hidden></output>
-        </div>
-        <div class="sheet-foot">
-          <span class="graph-count" id="hud-counts">Loading graph…</span
-          ><span id="canvas-hint" class="hint"></span>
-          <div class="view-tools" aria-label="Canvas zoom">
-            <button id="btn-zoom-out" aria-label="Zoom out">−</button
-            ><button
-              id="btn-zoom-reset"
-              title="Actual size"
-              aria-label="Zoom to actual size"
-            >
-              <span id="zoom-label">100%</span></button
-            ><button id="btn-zoom-in" aria-label="Zoom in">+</button>
-            <button
-              id="btn-zoom-fit"
-              aria-label="Fit graph to view"
-              title="Fit graph to view"
-            >
+        <div class="heading">
+          <div>
+            <p class="folio" id="folio">PATCH 01 / 06</p>
+            <h1 id="banner-title">Research agent</h1>
+          </div>
+          <div class="actions">
+            <button class="btn action" id="btn-stream" disabled>
+              <span aria-hidden="true">＋</span> Add node
+            </button>
+            <button class="btn" id="open-settings" aria-haspopup="dialog">
               <svg viewBox="0 0 20 20" aria-hidden="true">
-                <path d="M8 4H4v4m8-4h4v4M4 12v4h4m8-4v4h-4" />
-              </svg>
+                <path d="M3 6h7m4 0h3M3 14h2m4 0h8" />
+                <circle cx="12" cy="6" r="2" />
+                <circle cx="7" cy="14" r="2" /></svg
+              ><span>Settings</span>
             </button>
           </div>
         </div>
-      </section>
-      <nav class="examples" aria-label="Examples">
-        <h2>Examples</h2>
-        <div id="scenario-tabs"></div>
-      </nav>
-    </main>
-
+        <section class="sheet" aria-label="Interactive graph">
+          <div class="canvas-stage" id="canvas-stage">
+            <svg
+              id="viewport-svg"
+              aria-label="Workflow diagram"
+              role="group"
+            ></svg>
+            <p id="engine-error" role="alert" hidden></p>
+            <output id="node-inspector" hidden></output>
+          </div>
+          <div class="sheet-foot">
+            <span class="graph-count" id="hud-counts">Loading graph…</span
+            ><span id="canvas-hint" class="hint"></span>
+            <div class="view-tools" aria-label="Canvas zoom">
+              <button id="btn-zoom-out" aria-label="Zoom out">−</button
+              ><button
+                id="btn-zoom-reset"
+                title="Actual size"
+                aria-label="Zoom to actual size"
+              >
+                <span id="zoom-label">100%</span></button
+              ><button id="btn-zoom-in" aria-label="Zoom in">+</button>
+              <button
+                id="btn-zoom-fit"
+                aria-label="Fit graph to view"
+                title="Fit graph to view"
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M8 4H4v4m8-4h4v4M4 12v4h4m8-4v4h-4" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
     <dialog id="settings" aria-labelledby="settings-title">
       <div class="dialog-head">
         <h2 id="settings-title">Workspace</h2>

@@ -12,6 +12,8 @@ Orthogonal graph layout for workflow editors. Drag a node and routes stay attach
 | Drags a node on a React Flow canvas | `FlowRoutingSession.route` | Keeps positions and unaffected edge objects. A blocked handle can temporarily have no route. |
 | Streams a new flat DAG branch | `createFlowStream` | Pins existing nodes on supported appends. Cycles, nested changes and geometry replacements use the host's full layout. |
 
+Drag a tool in **Research agent**, select **Plan** to trace its connections, or choose **Add node** to append a branch with the existing nodes pinned.
+
 ## Run the playground from source
 
 Use Node 22, pnpm 8.15.3, Rust via rustup (the repository pins the toolchain), and Binaryen **134** (`wasm-opt --version`). On Linux CI we install the [checksum-verified Binaryen build](scripts/install-binaryen-linux.sh). The source checkout does not contain generated WASM.

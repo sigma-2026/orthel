@@ -20,94 +20,45 @@ export function thumbnail(id) {
     '" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   );
 }
-const icons = {
-  Input: "M3 8h11m-4-4 4 4-4 4",
-  Agent: "m8 1 1.7 5.2L15 8l-5.3 1.8L8 15l-1.7-5.2L1 8l5.3-1.8z",
-  Output: "m3 8 3.4 3.4L14 4",
-  Tool: "m6 4-4 4 4 4m4-8 4 4-4 4",
+// Short, single-stroke glyphs remain distinct at the zoom used by the mobile view.
+const glyphs = {
+  input: "M2 8h12m-4-4 4 4-4 4",
+  plan: "M2 12V7h5V3m0 4h6v6",
+  answer: "m2 8 4 4 8-8",
+  search: "M10 10l4 4M11 6a5 5 0 1 1-10 0 5 5 0 1 1 10 0",
+  read: "M3 2h7l3 3v9H3zM6 8h4m-4 3h4",
+  calc: "M3 5h10m-8 5h2m3 0h2",
+  tool: "m6 4-4 4 4 4m4-8 4 4-4 4",
 };
 function nodeSvg(n, selected, editable, compact) {
   const { x, y, width: w, height: h } = n;
-  const dark = n.tone === "terminal",
+  const terminal = n.tone === "terminal",
     agent = n.tone === "agent";
-  const fill = dark ? "#264738" : agent ? "#def3a7" : "#ffffff";
-  const ink = dark ? "#ffffff" : "#20382e",
-    muted = dark ? "#c6d9c5" : "#4e6455";
+  const fill = terminal ? "#cdbaf1" : agent ? "#ff8762" : "#40394d";
+  const fg = terminal || agent ? "#251e2c" : "#fff7ed";
+  const muted = terminal || agent ? "#483a4c" : "#ded2e7";
+  const border = selected
+    ? "#fff5da"
+    : terminal
+      ? "#e1d1ff"
+      : agent
+        ? "#ffad8d"
+        : "#9787a7";
   const title = String(n.title),
     subtitle = String(n.subtitle || "");
-  const size = compact ? 12 : editable ? 19 : 14;
-  // Bound long user labels inside a node; the accessible name and inspector retain the full title.
-  const max = Math.max(2, Math.floor((w - (compact ? 8 : 21)) / (size * 0.58)));
+  const size = compact ? 12 : editable ? 18 : 14;
+  const max = Math.max(2, Math.floor((w - (compact ? 8 : 18)) / (size * 0.58)));
   const visible = title.length > max ? title.slice(0, max - 1) + "…" : title;
-  const glyph = icons[subtitle];
   const two = !compact && h >= 39 && subtitle;
-  const body =
-    '<rect class="node-body" x="' +
-    x +
-    '" y="' +
-    y +
-    '" width="' +
-    w +
-    '" height="' +
-    h +
-    '" rx="' +
-    (compact ? 5 : 9) +
-    '" fill="' +
-    fill +
-    '" stroke="' +
-    (selected ? "#3b7a3f" : dark ? "#264738" : agent ? "#96b96d" : "#a6b9a8") +
-    '" stroke-width="' +
-    (selected ? 3 : 1.35) +
-    '"/>';
-  return (
-    '<g class="node-group" role="button" tabindex="0" aria-label="' +
-    esc(title) +
-    '" data-node-id="' +
-    esc(n.id) +
-    '"' +
-    (editable ? ' data-editable=""' : "") +
-    "><title>" +
-    esc(title) +
-    "</title>" +
-    body +
-    (two
-      ? '<text x="' +
-        (x + 13) +
-        '" y="' +
-        (y + h / 2 - (editable ? 8 : 5)) +
-        '" fill="' +
-        muted +
-        '" font-size="' +
-        (editable ? 11 : 10.5) +
-        '">' +
-        esc(subtitle) +
-        "</text>"
-      : "") +
-    (editable && glyph
-      ? '<path d="' +
-        glyph +
-        '" transform="translate(' +
-        (x + w - 27) +
-        " " +
-        (y + 10) +
-        ') scale(.85)" fill="none" stroke="' +
-        muted +
-        '" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
-      : "") +
-    '<text x="' +
-    (compact ? x + w / 2 : x + 13) +
-    '" y="' +
-    (y + h / 2 + (two ? size * 0.86 : size * 0.35)) +
-    '" text-anchor="' +
-    (compact ? "middle" : "start") +
-    '" font-size="' +
-    size +
-    '" font-weight="620" fill="' +
-    ink +
-    '">' +
-    esc(visible) +
-    "</text></g>"
-  );
+  const rx = compact ? 1.5 : 3;
+  const body = `<rect class="node-body" x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${border}" stroke-width="${selected ? 2.8 : 1.2}"/>`;
+  const type = two
+    ? `<text x="${x + 11}" y="${y + h / 2 - (editable ? 8 : 5)}" fill="${muted}" font-family="ui-monospace,monospace" font-size="${editable ? 10 : 9.5}" letter-spacing=".6">${esc(subtitle.toUpperCase())}</text>`
+    : "";
+  const icon = editable
+    ? `<path d="${glyphs[n.id] ?? glyphs.tool}" transform="translate(${x + w - 24} ${y + 10}) scale(.85)" fill="none" stroke="${fg}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>`
+    : "";
+  return `<g class="node-group" role="button" tabindex="0" aria-label="${esc(title)}" data-node-id="${esc(n.id)}"${editable ? ' data-editable=""' : ""}><title>${esc(title)}</title>${body}${type}${icon}<text x="${compact ? x + w / 2 : x + 11}" y="${y + h / 2 + (two ? size * 0.84 : size * 0.35)}" text-anchor="${compact ? "middle" : "start"}" font-size="${size}" font-weight="620" fill="${fg}">${esc(visible)}</text></g>`;
 }
 export function boundsOf(scene) {
   let x = Infinity,
@@ -141,7 +92,7 @@ export function boundsOf(scene) {
 }
 export function draw(scene, selected, editable, pathFor) {
   const out = ["<defs>"];
-  const colors = { plain: "#657e6b", reverse: "#a15c2b", bus: "#397858" };
+  const colors = { plain: "#b9a7cc", reverse: "#ffa57e", bus: "#e6c5fc" };
   for (const [k, c] of Object.entries(colors))
     out.push(
       '<marker id="arr-' +
@@ -164,12 +115,12 @@ export function draw(scene, selected, editable, pathFor) {
         '" height="' +
         g.height +
         '" rx="10" fill="' +
-        (g.depth ? "#e6eee1" : "#f1f5eb") +
-        '" stroke="#b5c4af" stroke-dasharray="5 4"/><text x="' +
+        (g.depth ? "#3c3449" : "#302b3a") +
+        '" stroke="#8b7c98" stroke-dasharray="5 4"/><text x="' +
         (g.x + 12) +
         '" y="' +
         (g.y + 17) +
-        '" font-size="12" font-weight="600" fill="#415a47">' +
+        '" font-size="12" font-weight="600" fill="#e7d9ef">' +
         esc(g.title) +
         "</text></g>",
     );
@@ -180,7 +131,11 @@ export function draw(scene, selected, editable, pathFor) {
       '<path d="' +
         pathFor(e.points) +
         '" stroke="' +
-        colors[k] +
+        (editable &&
+        selected != null &&
+        (selected === e.source || selected === e.target)
+          ? "#ffae89"
+          : colors[k]) +
         '" fill="none" stroke-width="' +
         (scene.nodes.length > 40 ? 1.3 : 2) +
         '" stroke-linecap="round" stroke-linejoin="round"' +
@@ -191,7 +146,7 @@ export function draw(scene, selected, editable, pathFor) {
   }
   for (const p of scene.junctions)
     out.push(
-      '<circle cx="' + p.x + '" cy="' + p.y + '" r="2.9" fill="#42754f"/>',
+      '<circle cx="' + p.x + '" cy="' + p.y + '" r="2.9" fill="#e5c8ff"/>',
     );
   for (const n of scene.nodes)
     out.push(nodeSvg(n, n.id === selected, editable, scene.nodes.length > 40));
@@ -201,7 +156,7 @@ export function draw(scene, selected, editable, pathFor) {
         p.x +
         '" cy="' +
         p.y +
-        '" r="3.2" fill="#fff" stroke="#487152" stroke-width="1.5" pointer-events="none"/>',
+        '" r="3.2" fill="#fff" stroke="#2c2436" stroke-width="1.5" pointer-events="none"/>',
     );
   for (const e of scene.edges)
     if (e.label && e.labelPos) {
@@ -217,11 +172,11 @@ export function draw(scene, selected, editable, pathFor) {
           w +
           '" height="' +
           h +
-          '" rx="4" fill="#fffdf5" stroke="#d7d4c1"/><text x="' +
+          '" rx="4" fill="#34303c" stroke="#89808b"/><text x="' +
           (x + w / 2) +
           '" y="' +
           (y + h / 2 + 3.5) +
-          '" text-anchor="middle" font-size="10.5" fill="#534e3d">' +
+          '" text-anchor="middle" font-size="10.5" fill="#f1e4ed">' +
           esc(e.label) +
           "</text></g>",
       );

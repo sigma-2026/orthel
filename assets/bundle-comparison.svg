@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 220" width="840" height="220" role="img" aria-label="Approximate raw web payload: orthel 151.15 KiB, elkjs 1.4 MB, openedges/elk-layout 5.4 MB">
-  <rect width="840" height="220" rx="12" fill="#f7f8f4"/>
-  <g font-family="system-ui,sans-serif" fill="#20382e"><text x="26" y="43" font-size="24" font-weight="620">Web bundle size</text><text x="812" y="40" text-anchor="end" font-size="13">Raw payload · approximate</text>
+  <rect width="840" height="220" rx="12" fill="#f8f4eb"/>
+  <g font-family="system-ui,sans-serif" fill="#26211f"><text x="26" y="43" font-size="24" font-weight="620">Web bundle size</text><text x="812" y="40" text-anchor="end" font-size="13">Raw payload · approximate</text>
     <g font-size="15"><text x="26" y="88">orthel</text><text x="26" y="136">elkjs</text><text x="26" y="184">@openedges/elk-layout</text></g>
-    <g fill="#cbd5ca"><rect x="228" y="76" width="450" height="13" rx="4"/><rect x="228" y="124" width="450" height="13" rx="4"/><rect x="228" y="172" width="450" height="13" rx="4"/></g>
-    <rect x="228" y="76" width="12.9" height="13" rx="4" fill="#385d42"/><rect x="228" y="124" width="116.7" height="13" rx="4" fill="#718574"/><rect x="228" y="172" width="450" height="13" rx="4" fill="#718574"/>
+    <g fill="#c4b9a8"><rect x="228" y="76" width="450" height="13" rx="4"/><rect x="228" y="124" width="450" height="13" rx="4"/><rect x="228" y="172" width="450" height="13" rx="4"/></g>
+    <rect x="228" y="76" width="12.9" height="13" rx="4" fill="#aa412d"/><rect x="228" y="124" width="116.7" height="13" rx="4" fill="#8b8075"/><rect x="228" y="172" width="450" height="13" rx="4" fill="#8b8075"/>
     <g text-anchor="end" font-family="ui-monospace,monospace" font-size="14"><text x="812" y="88">151.15 KiB</text><text x="812" y="136">~1.4 MB</text><text x="812" y="184">~5.4 MB</text></g>
   </g>
 </svg>

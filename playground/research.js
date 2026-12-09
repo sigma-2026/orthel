@@ -157,6 +157,8 @@ export function createResearchEditor(engine, model, options) {
       }));
       const edges = model.edges.map((e) => ({
         id: e.id,
+        source: e.source,
+        target: e.target,
         points: e.data.orthelPoints,
       }));
       const ports = model.nodes.flatMap((n) =>

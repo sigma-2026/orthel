@@ -12,6 +12,8 @@ orthel 是面向持续编辑工作流的正交布局引擎。拖动节点时，�
 | 拖动节点 | `FlowRoutingSession.route` | 保留未受影响的连线；端口完全遮挡时暂不画线，障碍移走后重试。 |
 | Agent 追加分支 | `createFlowStream` | 支持的平面 DAG 追加固定旧节点。成环、嵌套组或替换几何信息时回到宿主的完整布局。 |
 
+在默认示例里可以拖动工具节点，点选 **Plan** 追踪相连的线路，或点 **Add node** 追加分支，保留已有节点的位置。
+
 ## 从源码运行
 
 准备 Node 22、pnpm 8.15.3、rustup，以及能运行 `wasm-opt --version` 的 Binaryen **134**。仓库固定 Rust 工具链；WASM 和 JS 由源码生成。
