@@ -1,6 +1,6 @@
 # orthel
 
-[English](README.md) · [MIT 许可证](LICENSE) · **源码 Alpha：0.1.0-alpha.0**
+[English](README.md) · [在线试用](https://sigma-2026.github.io/orthel/) · [MIT 许可证](LICENSE) · **源码 Alpha：0.1.0-alpha.0**
 
 orthel 是面向持续编辑工作流的正交布局引擎。拖动节点时，线跟随实际测量的端口，无关边可以保留原对象；Agent 给平面工作流追加分支时，已有步骤可以留在原地。内核可直接用于 Rust，也可通过 WASM 在浏览器中运行。
 

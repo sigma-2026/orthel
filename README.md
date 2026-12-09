@@ -1,6 +1,6 @@
 # orthel
 
-[简体中文](README.zh-CN.md) · [MIT](LICENSE) · **Source alpha: 0.1.0-alpha.0**
+[简体中文](README.zh-CN.md) · [Try the playground](https://sigma-2026.github.io/orthel/) · [MIT](LICENSE) · **Source alpha: 0.1.0-alpha.0**
 
 Orthogonal graph layout for workflow editors. Drag a node and routes stay attached to its measured handles. Append a branch to a flat workflow and existing steps keep their positions. Use the Rust core natively, or run it in a browser through a small WebAssembly module.
 
