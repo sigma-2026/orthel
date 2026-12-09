@@ -54,6 +54,7 @@ export function normalizeFlowDirection(direction?: FlowDirection): Direction {
 export function toOrthelOptions(options: FlowLayoutOptions = {}): OrthelOptions {
   const {
     direction,
+    nodeOrigin: _origin,
     defaultNodeWidth: _dw,
     defaultNodeHeight: _dh,
     edgeCornerRadius: _cr,
@@ -66,7 +67,7 @@ export function toOrthelOptions(options: FlowLayoutOptions = {}): OrthelOptions 
   };
 }
 
-function handlePositionsForDirection(direction: Direction): {
+export function handlePositionsForDirection(direction: Direction): {
   sourcePosition: FlowHandlePosition;
   targetPosition: FlowHandlePosition;
 } {
@@ -172,13 +173,14 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
 
   const registerPort = (
     nodeIndex: number,
-    handleId: string,
+    handleId: string | null,
     side: PortSide,
     order?: number,
     offsetX?: number,
     offsetY?: number,
+    role?: "source" | "target",
   ): number => {
-    const key = `${nodeIndex}\0${handleId}`;
+    const key = JSON.stringify([nodeIndex, handleId, role ?? null]);
     const existing = portIndexByKey.get(key);
     if (existing !== undefined) return existing;
 
@@ -218,7 +220,11 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     const groupId = fn.parentId ? getGroupId(fn.parentId) : undefined;
     if (fn.handles) {
       for (const h of fn.handles) {
-        registerPort(orthelIdx, h.id, h.side ?? "auto", h.order, h.offsetX, h.offsetY);
+        const sides = { left: "west", right: "east", top: "north", bottom: "south" } as const;
+        const side = h.side ?? (h.position && sides[h.position]) ?? "auto";
+        const x = h.offsetX ?? (h.x !== undefined ? h.x + (h.width ?? 0) * (side === "west" ? 0 : side === "east" ? 1 : 0.5) : undefined);
+        const y = h.offsetY ?? (h.y !== undefined ? h.y + (h.height ?? 0) * (side === "north" ? 0 : side === "south" ? 1 : 0.5) : undefined);
+        registerPort(orthelIdx, h.id ?? null, side, h.order, x, y, h.type);
       }
     }
 
@@ -231,14 +237,14 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     });
   }
 
-  // Map each container node ID -> first descendant leaf Orthel index for container-endpoint edges.
+  // Map each container node ID -> entry/exit descendant leaf Orthel index for container-endpoint edges.
   const parentOfContainer = new Map<string, string>();
   for (const fn of flowNodes) {
     if (containerNodeIds.has(fn.id) && fn.parentId) {
       parentOfContainer.set(fn.id, fn.parentId);
     }
   }
-  const firstLeafByContainerId = new Map<string, number>();
+  const leavesByContainerId = new Map<string, number[]>();
   for (let i = 0; i < flowNodes.length; i++) {
     const orthelIdx = flowToOrthelNodeIndex[i];
     if (orthelIdx === undefined) continue;
@@ -246,9 +252,40 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     const visited = new Set<string>();
     while (cur && !visited.has(cur)) {
       visited.add(cur);
-      if (!firstLeafByContainerId.has(cur)) firstLeafByContainerId.set(cur, orthelIdx);
+      let list = leavesByContainerId.get(cur);
+      if (!list) {
+        list = [];
+        leavesByContainerId.set(cur, list);
+      }
+      list.push(orthelIdx);
       cur = parentOfContainer.get(cur);
     }
+  }
+  const entryLeafByContainerId = new Map<string, number>();
+  const exitLeafByContainerId = new Map<string, number>();
+  for (const [cid, leaves] of leavesByContainerId) {
+    if (leaves.length === 0) continue;
+    const leafSet = new Set(leaves);
+    const hasIntraIn = new Set<number>();
+    const hasIntraOut = new Set<number>();
+    for (const fe of flowEdges) {
+      const sIdx = indexByStrId.get(fe.source);
+      const tIdx = indexByStrId.get(fe.target);
+      if (sIdx !== undefined && tIdx !== undefined && sIdx !== tIdx && leafSet.has(sIdx) && leafSet.has(tIdx)) {
+        hasIntraOut.add(sIdx);
+        hasIntraIn.add(tIdx);
+      }
+    }
+    const entryLeaf = leaves.find((idx) => !hasIntraIn.has(idx)) ?? leaves[0]!;
+    let exitLeaf = leaves[leaves.length - 1]!;
+    for (let k = leaves.length - 1; k >= 0; k--) {
+      if (!hasIntraOut.has(leaves[k]!)) {
+        exitLeaf = leaves[k]!;
+        break;
+      }
+    }
+    entryLeafByContainerId.set(cid, entryLeaf);
+    exitLeafByContainerId.set(cid, exitLeaf);
   }
 
   const edges: OrthelEdge[] = [];
@@ -258,8 +295,8 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
     const fe = flowEdges[i]!;
     const srcGroupId = containerNodeIds.has(fe.source) ? groupIdMap.get(fe.source) : undefined;
     const tgtGroupId = containerNodeIds.has(fe.target) ? groupIdMap.get(fe.target) : undefined;
-    const src = indexByStrId.get(fe.source) ?? firstLeafByContainerId.get(fe.source);
-    const tgt = indexByStrId.get(fe.target) ?? firstLeafByContainerId.get(fe.target);
+    const src = indexByStrId.get(fe.source) ?? exitLeafByContainerId.get(fe.source);
+    const tgt = indexByStrId.get(fe.target) ?? entryLeafByContainerId.get(fe.target);
     if (src === undefined || tgt === undefined) continue;
 
     if (srcGroupId !== undefined || tgtGroupId !== undefined) {
@@ -269,14 +306,30 @@ export function buildFlowGraph<N extends FlowNodeLike, E extends FlowEdgeLike>(
       });
     }
 
+    const edgePort = (
+      idx: number,
+      role: "source" | "target",
+      handle: string | null | undefined,
+    ) => {
+      const id = handle || null;
+      const defined =
+        portIndexByKey.get(JSON.stringify([idx, id, role])) ??
+        portIndexByKey.get(JSON.stringify([idx, id, null]));
+      if (defined !== undefined || id === null) return defined;
+      return registerPort(
+        idx,
+        id,
+        defaultHandleSide(role, direction),
+        undefined,
+        undefined,
+        undefined,
+        role,
+      );
+    };
     const sourcePort =
-      srcGroupId === undefined && fe.sourceHandle != null && fe.sourceHandle !== ""
-        ? registerPort(src, fe.sourceHandle, defaultHandleSide("source", direction))
-        : undefined;
+      srcGroupId === undefined ? edgePort(src, "source", fe.sourceHandle) : undefined;
     const targetPort =
-      tgtGroupId === undefined && fe.targetHandle != null && fe.targetHandle !== ""
-        ? registerPort(tgt, fe.targetHandle, defaultHandleSide("target", direction))
-        : undefined;
+      tgtGroupId === undefined ? edgePort(tgt, "target", fe.targetHandle) : undefined;
 
     const labelWidth =
       fe.labelWidth ?? (typeof fe.data?.labelWidth === "number" ? fe.data.labelWidth : undefined);
@@ -348,6 +401,7 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
   }
 
   const positionedNodes = flowNodes.map((fn, idx) => {
+    const [ox, oy] = fn.origin ?? options.nodeOrigin ?? [0, 0];
     const containerGid = translation.parentGroupIds.get(fn.id);
     if (containerGid !== undefined) {
       const gb = groupBoundsById.get(containerGid);
@@ -356,8 +410,8 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
       return {
         ...fn,
         position: {
-          x: gb.x - (parentOrigin?.x ?? 0),
-          y: gb.y - (parentOrigin?.y ?? 0),
+          x: gb.x + ox * gb.width - (parentOrigin?.x ?? 0),
+          y: gb.y + oy * gb.height - (parentOrigin?.y ?? 0),
         },
         width: gb.width,
         height: gb.height,
@@ -372,8 +426,8 @@ export function applyFlowResult<N extends FlowNodeLike, E extends FlowEdgeLike>(
       ...fn,
       ...(assignHandles ? handlePositions : {}),
       position: {
-        x: placed.x - (parentOrigin?.x ?? 0),
-        y: placed.y - (parentOrigin?.y ?? 0),
+        x: placed.x + ox * placed.width - (parentOrigin?.x ?? 0),
+        y: placed.y + oy * placed.height - (parentOrigin?.y ?? 0),
       },
     };
   });

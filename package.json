@@ -2,8 +2,8 @@
   "name": "orthel-monorepo",
   "private": true,
   "version": "0.1.0-alpha.0",
-  "description": "Clean-room, MIT/Apache-2.0, sub-100KB orthogonal layered layout engine in Rust/WASM",
-  "license": "MIT OR Apache-2.0",
+  "description": "Clean-room, MIT, sub-70KiB gzipped orthogonal layered layout engine in Rust/WASM",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20.0.0",
@@ -30,5 +30,6 @@
   },
   "devDependencies": {
     "typescript": "^7.0.2"
-  }
+  },
+  "packageManager": "pnpm@8.15.3"
 }

@@ -1,14 +1,16 @@
 # `@orthel/elk-compat`
 
-Thin, opt-in TypeScript adapter translating Top-15 ELK-shaped JSON graph options, recursive nested compound groups, fixed ports (`FIXED_ORDER` / `FIXED_SIDE` / `FIXED_POS` / `FIXED_RATIO`), hyperedges, and edge labels to [`orthel`](../../README.md) for fast, license-clean `elkjs` migration.
+Thin, opt-in TypeScript adapter translating Top-15 ELK-shaped JSON graph options, recursive nested compound groups, fixed ports (`FIXED_ORDER` / `FIXED_SIDE` / `FIXED_POS` / `FIXED_RATIO`), hyperedges, and edge labels to [`orthel`](https://github.com/sigma-2026/orthel#readme) for migration of supported options.
 
 ## Install
 
+For the source alpha, follow the [build and packaging guide](https://github.com/sigma-2026/orthel/blob/main/docs/RELEASE.md). After a registry release, select its explicit version:
+
 ```bash
-pnpm add orthel @orthel/elk-compat
+pnpm add orthel@0.1.0-alpha.0 @orthel/elk-compat@0.1.0-alpha.0
 ```
 
-## Drop-In `elkjs` Replacement
+## Layout an ELK-shaped graph
 
 ```ts
 import orthelWasmUrl from "orthel/wasm?url";
@@ -47,4 +49,4 @@ const laidOut = await elk.layout({
 - `elk.portConstraints` (`FREE`, `FIXED_SIDE`, `FIXED_ORDER`, `FIXED_POS`, `FIXED_RATIO`), `elk.port.side`, `elk.port.index`
 - `elk.edgeLabels.placement` (`CENTER`, `HEAD`, `TAIL`)
 
-For React Flow apps, consider migrating directly to **`@orthel/react-flow`** to skip ELK JSON construction and enable automatic Mental-Map stability — see the [5-Minute React Flow Migration Guide](../../docs/MIGRATION_REACT_FLOW.md).
+For React Flow apps, consider migrating directly to **`@orthel/react-flow`** to skip ELK JSON construction and enable automatic Mental-Map stability — see the [5-Minute React Flow Migration Guide](https://github.com/sigma-2026/orthel/blob/main/docs/MIGRATION_REACT_FLOW.md).

@@ -1,11 +1,11 @@
 ---
 name: orthel
-description: Guide for using Orthel, a sub-50KB gzipped clean-room Rust/WASM orthogonal layered, tree, and force-directed graph layout engine with TypeScript bindings, ELK compatibility, React Flow integration, fixed-node obstacle-avoiding routing, crossing bridges, smooth layout animation, and shape-aware SVG edge clipping.
+description: Guide for using Orthel, a sub-70KiB gzipped clean-room Rust/WASM orthogonal layered, tree, and force-directed graph layout engine with TypeScript bindings, ELK compatibility, React Flow integration, fixed-node obstacle-avoiding routing, crossing bridges, smooth layout animation, and shape-aware SVG edge clipping.
 ---
 
 # Orthel Layout Engine Guide
 
-Orthel is a deterministic, zero-JSON-overhead Rust/WASM graph layout engine (`<= 50 KB` gzipped, MIT OR Apache-2.0) built for modern web canvases (React Flow, SVG, Canvas2D, WebGL/WebGPU).
+Orthel is a deterministic, zero-JSON-overhead Rust/WASM graph layout engine (`<= 70 KiB` gzipped, MIT) built for modern web canvases (React Flow, SVG, Canvas2D, WebGL/WebGPU).
 
 ## Packages
 

@@ -391,3 +391,54 @@ test(
     assert.ok(cwPorts.get("s0").x > cwPorts.get("s1").x, "SOUTH index increases right->left");
   },
 );
+
+test("fromElkGraph warns on heterogeneous container padding and multi-label edges, and picks exit/entry leaves", () => {
+  const translated = fromElkGraph({
+    id: "root",
+    layoutOptions: { "elk.direction": "RIGHT" },
+    children: [
+      {
+        id: "gA",
+        layoutOptions: { "elk.padding": "[top=20,left=12,bottom=12,right=12]" },
+        children: [
+          { id: "a1", width: 80, height: 40 },
+          { id: "a2", width: 80, height: 40 },
+        ],
+        edges: [{ id: "intraA", sources: ["a1"], targets: ["a2"] }],
+      },
+      {
+        id: "gB",
+        layoutOptions: { "elk.padding": "[top=52,left=28,bottom=28,right=28]" },
+        children: [
+          { id: "b1", width: 80, height: 40 },
+          { id: "b2", width: 80, height: 40 },
+        ],
+        edges: [{ id: "intraB", sources: ["b1"], targets: ["b2"] }],
+      },
+    ],
+    edges: [
+      {
+        id: "cross",
+        sources: ["gA"],
+        targets: ["gB"],
+        labels: [
+          { text: "primary", width: 40, height: 14 },
+          { text: "secondary", width: 40, height: 14 },
+        ],
+      },
+    ],
+  });
+
+  // Uses max container padding across containers and warns about heterogeneous values
+  assert.equal(translated.options.groupPadding, 28);
+  assert.equal(translated.options.groupPaddingTop, 52);
+  assert.ok(translated.warnings.some((w) => w.includes("different elk.padding")));
+  assert.ok(translated.warnings.some((w) => w.includes("2 labels")));
+
+  // Cross-container edge routes from gA's exit leaf (a2) to gB's entry leaf (b1)
+  const crossEdge = translated.graph.edges.find(
+    (_, idx) => translated.allRawEdges[translated.edgeOriginalIndices[idx]]?.id === "cross",
+  );
+  assert.equal(crossEdge.sourceNode, translated.nodeIndexById.get("a2"));
+  assert.equal(crossEdge.targetNode, translated.nodeIndexById.get("b1"));
+});

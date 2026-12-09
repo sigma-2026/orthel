@@ -39,7 +39,7 @@ pub enum PlacementStrategy {
     /// Brandes–Köpf (2001) balanced 4-alignment coordinate assignment (default).
     #[default]
     Balanced = 0,
-    /// Fast centered layer-aligned placement (`CompactAlignedPlacer`).
+    /// Centered layered placement, or width-aware sibling reordering for an unconstrained tree.
     Compact = 1,
 }
 
@@ -188,7 +188,7 @@ mod tests {
 
         let d = base.clone().with_direction(Direction::Up);
         assert_eq!(d.direction, Direction::Up);
-        assert_eq!(d.node_spacing, base.node_spacing);
+        assert!((d.node_spacing - base.node_spacing).abs() < 1e-6);
 
         let s = base.clone().with_spacing(10.0, 20.0, 30.0);
         assert!((s.node_spacing - 10.0).abs() < 1e-6);

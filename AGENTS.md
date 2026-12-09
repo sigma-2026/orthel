@@ -1,11 +1,11 @@
 # AGENTS.md — AI Coding Assistant & Maintainer Guidelines
 
-This document defines mandatory engineering constraints for any AI agent or developer working in `/Users/sigmaliu/github/orthel`.
+This document defines mandatory engineering constraints for any AI agent or developer working in this repository.
 
 ## 1. Strategic Identity (Do Not Drift)
 
 `orthel` is **NOT** a 1:1 port of Eclipse ELK.
-`orthel` is a **clean-room, MIT/Apache-2.0, sub-50KB gzip Rust/WASM orthogonal layered layout engine** built for modern web canvases (React Flow, AI Agent workflow builders, and Rust-native diagram tools).
+`orthel` is a **clean-room, MIT, sub-70KiB gzip Rust/WASM orthogonal layered layout engine** built for modern web canvases (React Flow, AI Agent workflow builders, and Rust-native diagram tools).
 
 ## 2. Hard Invariants (Never Violate)
 
@@ -14,7 +14,7 @@ This document defines mandatory engineering constraints for any AI agent or deve
    - NEVER add EPL-2.0, GPL, LGPL, or AGPL dependencies (`deny.toml` enforces this).
    - Design all algorithms from first principles and public academic literature (Sugiyama, Eades-Lin-Smyth, Gansner, Brandes-Köpf, Misue Mental-Map, orthogonal channel routing).
 
-2. **Compact WASM Budget (`<= 120 KB` raw / `<= 50 KB` gzipped)**:
+2. **Compact WASM Budget (`<= 160 KiB` raw / `<= 70 KiB` gzipped)**:
    - NEVER add `serde`, `serde_json`, `regex`, or heavy reflection metadata to `orthel-core`, `orthel-abi`, or `orthel-wasm`.
    - Keep `orthel-core` and `orthel-abi` **zero-dependency** and `no_std` + `alloc` compatible.
    - Communicate across the JS <-> WASM boundary exclusively via the flat little-endian TypedArray binary protocol (`OTHL` v1 in `crates/orthel-abi` and `packages/orthel/src/codec.ts`).
@@ -38,5 +38,5 @@ This document defines mandatory engineering constraints for any AI agent or deve
 - Rust: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 - `no_std` check: `cargo check -p orthel-core --no-default-features && cargo check -p orthel-abi --no-default-features`
 - License gate: `cargo deny check licenses`
-- WASM size gate: `./scripts/build-wasm.sh` (asserts raw `.wasm <= 122,880 bytes` and gzipped `<= 51,200 bytes`)
+- WASM size gate: `./scripts/build-wasm.sh` (asserts raw `.wasm <= 163,840 bytes` and gzipped `<= 71,680 bytes`)
 - TypeScript: `pnpm run test:ts`

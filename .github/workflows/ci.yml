@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,8 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.96.0
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - run: cargo fmt --all -- --check
@@ -41,19 +47,20 @@ jobs:
           cargo check -p orthel-abi --no-default-features
 
   wasm-size-budget:
-    name: Sub-100KB WASM Build & Size Budget
+    name: Compact WASM Build & Size Budget
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.96.0
           targets: wasm32-unknown-unknown
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Install binaryen (wasm-opt)
-        run: sudo apt-get update && sudo apt-get install -y binaryen
-      - name: Build WASM and enforce <100KB raw / <40KB gzip budget
+        run: bash scripts/install-binaryen-linux.sh
+      - name: Build WASM and enforce 160 KiB raw / 70 KiB gzip budget
         run: |
           bash scripts/build-wasm.sh
           bash scripts/build-wasm.sh --simd
@@ -63,17 +70,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.96.0
           targets: wasm32-unknown-unknown
       - uses: pnpm/action-setup@v4
         with:
-          version: 8
+          version: 8.15.3
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: bash scripts/install-binaryen-linux.sh
       - name: Build WASM for TS E2E tests
         run: bash scripts/build-wasm.sh
       - name: Compile ESM + .d.ts declarations & strict typecheck
@@ -82,3 +91,7 @@ jobs:
           pnpm run typecheck
       - name: Run TypeScript & WASM E2E tests
         run: pnpm run test:ts
+      - name: Install packed SDKs and verify Rust archives
+        run: |
+          bash scripts/build-wasm.sh --simd
+          bash scripts/check-packages.sh

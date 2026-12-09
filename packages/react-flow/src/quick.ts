@@ -1,13 +1,8 @@
 import {
   clipEdgeToShape,
-  edgeMidpoint,
   initOrthel,
   pointsToSvgPath,
-  routeFixedNodes,
   toPreviousLayout,
-  type FixedEdgeRequest,
-  type FixedNodeBox,
-  type FixedRouterOptions,
   type LayoutRunner,
   type NodeBox,
   type NodeShape,
@@ -68,23 +63,45 @@ export interface ReactFlowLayouter {
   readonly session: FlowLayoutSession;
 }
 
+function isWasmSource(value: unknown): value is WasmSource {
+  return (
+    value instanceof WebAssembly.Module ||
+    value instanceof Response ||
+    value instanceof Promise ||
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer
+  );
+}
+
 /**
  * One-line async factory for React Flow / Vue Flow: instantiates `orthel.wasm`
- * and returns a ready-to-use layouter with automatic Mental-Map tracking.
+ * (automatically resolving the bundled WASM when `wasmSource` is omitted) and
+ * returns a ready-to-use layouter with automatic Mental-Map tracking.
  *
  * @example
  * ```ts
- * import orthelWasmUrl from "orthel/wasm?url";
  * import { createReactFlowLayout } from "@orthel/react-flow";
  *
- * const orthel = await createReactFlowLayout(fetch(orthelWasmUrl), { direction: "LR" });
+ * const orthel = await createReactFlowLayout({ direction: "LR" });
  * const { nodes, edges } = orthel.layout(rfNodes, rfEdges);
  * ```
  */
 export async function createReactFlowLayout(
+  defaultOptions?: FlowLayoutOptions,
+): Promise<ReactFlowLayouter>;
+export async function createReactFlowLayout(
   wasmSource: WasmSource,
-  defaultOptions: FlowLayoutOptions = {},
+  defaultOptions?: FlowLayoutOptions,
+): Promise<ReactFlowLayouter>;
+export async function createReactFlowLayout(
+  sourceOrOptions?: WasmSource | FlowLayoutOptions,
+  maybeOptions: FlowLayoutOptions = {},
 ): Promise<ReactFlowLayouter> {
+  const hasSource = sourceOrOptions !== undefined && isWasmSource(sourceOrOptions);
+  const wasmSource = hasSource ? sourceOrOptions : undefined;
+  const defaultOptions = hasSource
+    ? maybeOptions
+    : ((sourceOrOptions as FlowLayoutOptions | undefined) ?? {});
   const engine = await initOrthel(wasmSource);
   const session = new FlowLayoutSession(engine, defaultOptions);
   return {
@@ -154,100 +171,4 @@ export function getOrthelEdgePath(
     points,
     wasReversed: Boolean(edge.data?.orthelWasReversed),
   };
-}
-
-export interface RouteReactFlowEdgesOptions extends FixedRouterOptions {
-  /** Fallback node width when a node lacks explicit dimensions. Default: `180`. */
-  defaultNodeWidth?: number;
-  /** Fallback node height when a node lacks explicit dimensions. Default: `64`. */
-  defaultNodeHeight?: number;
-  /** Rounded corner radius for generated `orthelPath` SVG strings. Default: `8`. */
-  cornerRadius?: number;
-}
-
-/**
- * Reroute React Flow / Vue Flow edges around fixed-position nodes at 60fps during
- * interactive node dragging — without moving any nodes or triggering a full relayout.
- */
-export function routeReactFlowEdges<N extends FlowNodeLike, E extends FlowEdgeLike>(
-  flowNodes: readonly N[],
-  flowEdges: readonly E[],
-  options: RouteReactFlowEdgesOptions = {},
-): E[] {
-  const defaultW = options.defaultNodeWidth ?? 180;
-  const defaultH = options.defaultNodeHeight ?? 64;
-  const cornerRadius = options.cornerRadius ?? 8;
-
-  const idToNum = new Map<string, number>();
-  const nodeById = new Map<string, N>();
-  for (const n of flowNodes) nodeById.set(n.id, n);
-
-  const absPosCache = new Map<string, Point>();
-  const getAbsPos = (node: N): Point => {
-    const cached = absPosCache.get(node.id);
-    if (cached) return cached;
-    let x = node.position?.x ?? 0;
-    let y = node.position?.y ?? 0;
-    const seen = new Set<string>([node.id]);
-    let curParent = node.parentId;
-    while (curParent && !seen.has(curParent)) {
-      seen.add(curParent);
-      const p = nodeById.get(curParent);
-      if (!p) break;
-      x += p.position?.x ?? 0;
-      y += p.position?.y ?? 0;
-      curParent = p.parentId;
-    }
-    const pt = { x, y };
-    absPosCache.set(node.id, pt);
-    return pt;
-  };
-
-  const boxes: FixedNodeBox[] = flowNodes.map((n, idx) => {
-    const numId = idx + 1;
-    idToNum.set(n.id, numId);
-    const width = n.measured?.width ?? n.width ?? defaultW;
-    const height = n.measured?.height ?? n.height ?? defaultH;
-    const abs = getAbsPos(n);
-    return {
-      id: numId,
-      x: abs.x,
-      y: abs.y,
-      width,
-      height,
-    };
-  });
-
-  const requests: FixedEdgeRequest[] = [];
-  const edgeIdxByReq = new Map<number, number>();
-  flowEdges.forEach((e, idx) => {
-    const src = idToNum.get(e.source);
-    const tgt = idToNum.get(e.target);
-    if (src === undefined || tgt === undefined) return;
-    const reqId = idx + 1;
-    edgeIdxByReq.set(reqId, idx);
-    requests.push({ id: reqId, sourceNode: src, targetNode: tgt });
-  });
-
-  const routed = routeFixedNodes(boxes, requests, options);
-  const routesByEdgeIdx = new Map<number, Point[]>();
-  for (const r of routed) {
-    const eIdx = edgeIdxByReq.get(r.id);
-    if (eIdx !== undefined) routesByEdgeIdx.set(eIdx, r.points);
-  }
-
-  return flowEdges.map((edge, idx) => {
-    const pts = routesByEdgeIdx.get(idx);
-    if (!pts || pts.length === 0) return edge;
-    return {
-      ...edge,
-      data: {
-        ...(edge.data ?? {}),
-        orthelPoints: pts,
-        orthelPath: pointsToSvgPath(pts, cornerRadius),
-        orthelLabelPos: edgeMidpoint(pts),
-        orthelWasReversed: false,
-      },
-    };
-  });
 }

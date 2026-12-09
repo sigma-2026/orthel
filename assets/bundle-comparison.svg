@@ -5,8 +5,8 @@
 
   <!-- Row 1: orthel -->
   <text x="28" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">orthel (WASM)</text>
-  <rect x="240" y="86" width="12" height="22" rx="4" fill="#34d399"/>
-  <text x="262" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">&lt; 100 KB (50x smaller than elk-rs WASM)</text>
+  <rect x="240" y="86" width="13" height="22" rx="4" fill="#34d399"/>
+  <text x="262" y="102" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#34d399">~128 KiB raw (160 KiB budget)</text>
 
   <!-- Row 2: elkjs -->
   <text x="28" y="146" font-family="ui-monospace, monospace" font-size="13" fill="#cbd5e1">elkjs (GWT JS)</text>

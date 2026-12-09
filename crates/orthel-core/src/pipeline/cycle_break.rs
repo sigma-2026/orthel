@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::index::Csr;
-use crate::model::Edge;
+use crate::model::{Edge, Group, Node};
 
 use super::ir::{AcyclicGraph, PipelineContext, WorkingEdge};
 use super::traits::CycleBreaker;
@@ -22,14 +22,27 @@ pub struct GreedyFasCycleBreaker;
 
 impl CycleBreaker for GreedyFasCycleBreaker {
     fn break_cycles(&self, ctx: &PipelineContext<'_>) -> AcyclicGraph {
-        break_cycles_greedy_fas(ctx.graph.nodes.len(), &ctx.graph.edges)
+        let has_groups = ctx.graph.nodes.iter().any(|n| n.group_id.is_some());
+        let group_ctx =
+            has_groups.then_some((ctx.graph.nodes.as_slice(), ctx.graph.groups.as_slice()));
+        break_cycles_inner(ctx.graph.nodes.len(), &ctx.graph.edges, group_ctx)
     }
 }
 
 /// Break cycles by computing a linear node ordering and reversing backward edges.
 ///
 /// Self-loops are preserved and marked `is_self_loop = true` without altering DAG acyclicity.
+#[cfg(test)]
 pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> AcyclicGraph {
+    break_cycles_inner(node_count, edges, None)
+}
+
+#[inline(never)]
+fn break_cycles_inner(
+    node_count: usize,
+    edges: &[Edge],
+    group_ctx: Option<(&[Node], &[Group])>,
+) -> AcyclicGraph {
     if node_count == 0 {
         return AcyclicGraph {
             edges: Vec::new(),
@@ -86,10 +99,9 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
             }
         }
 
-        let mut order = greedy_fas_order(k, &sub_edges);
-        if k <= 128 {
-            refine_fas_order_1opt(k, &sub_edges, &mut order);
-        }
+        let order = group_ctx
+            .and_then(|(nodes, groups)| group_aware_scc_order(comp, &sub_edges, nodes, groups))
+            .unwrap_or_else(|| fas_order_opt(k, &sub_edges, 128));
 
         for &lu in &order {
             rank[comp[lu]] = next_rank;
@@ -101,6 +113,95 @@ pub(crate) fn break_cycles_greedy_fas(node_count: usize, edges: &[Edge]) -> Acyc
     }
 
     orient_edges(edges, &rank)
+}
+
+#[inline(never)]
+fn fas_order_opt(n: usize, edges: &[(usize, usize)], opt_lim: usize) -> Vec<usize> {
+    let mut ord = greedy_fas_order(n, edges);
+    if n <= opt_lim {
+        refine_fas_order_1opt(n, edges, &mut ord);
+    }
+    ord
+}
+
+/// Partition an SCC containing grouped nodes into root-group blocks so cyclic
+/// inter-group dependencies break cleanly at group boundaries rather than interleaving
+/// groups across layers.
+#[inline(never)]
+fn group_aware_scc_order(
+    comp: &[usize],
+    sub_edges: &[(usize, usize)],
+    nodes: &[Node],
+    groups: &[Group],
+) -> Option<Vec<usize>> {
+    let k = comp.len();
+    let mut root_keys: Vec<u32> = Vec::new();
+    let mut block_of = vec![usize::MAX; k];
+
+    for (lu, &u) in comp.iter().enumerate() {
+        if let Some(gid) = nodes[u].group_id {
+            let rg = super::placement::groups::root_group(groups, gid);
+            let pos = root_keys
+                .iter()
+                .position(|&key| key == rg)
+                .unwrap_or_else(|| {
+                    root_keys.push(rg);
+                    root_keys.len() - 1
+                });
+            block_of[lu] = pos;
+        }
+    }
+    if root_keys.is_empty() {
+        return None;
+    }
+
+    let mut bcount = root_keys.len();
+    for b in &mut block_of {
+        if *b == usize::MAX {
+            *b = bcount;
+            bcount += 1;
+        }
+    }
+    if bcount < 2 {
+        return None;
+    }
+
+    let mut block_edges: Vec<(usize, usize)> = Vec::new();
+    for &(lu, lv) in sub_edges {
+        let (ba, bb) = (block_of[lu], block_of[lv]);
+        if ba != bb {
+            block_edges.push((ba, bb));
+        }
+    }
+    let block_order = fas_order_opt(bcount, &block_edges, 64);
+
+    let mut member_pos = vec![0_usize; k];
+    let mut order = Vec::with_capacity(k);
+    let mut members: Vec<usize> = Vec::new();
+    let mut intra: Vec<(usize, usize)> = Vec::new();
+    for &b in &block_order {
+        members.clear();
+        for (lu, &blk) in block_of.iter().enumerate() {
+            if blk == b {
+                member_pos[lu] = members.len();
+                members.push(lu);
+            }
+        }
+        if members.len() == 1 {
+            order.push(members[0]);
+            continue;
+        }
+        intra.clear();
+        for &(lu, lv) in sub_edges {
+            if block_of[lu] == b && block_of[lv] == b {
+                intra.push((member_pos[lu], member_pos[lv]));
+            }
+        }
+        for &pos in &fas_order_opt(members.len(), &intra, 128) {
+            order.push(members[pos]);
+        }
+    }
+    Some(order)
 }
 
 /// Iterative Tarjan SCC algorithm (no recursion stack overflow on 2,000+ node chains).
@@ -168,22 +269,30 @@ fn tarjan_sccs(node_count: usize, out_adj: &Csr<usize>) -> Vec<Vec<usize>> {
     sccs
 }
 
-/// Eades–Lin–Smyth (1993) linear-time Greedy FAS ordering on a single SCC.
 #[inline(never)]
-fn greedy_fas_order(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+fn build_dir_csr(
+    n: usize,
+    edges: &[(usize, usize)],
+) -> (Csr<usize>, Csr<usize>, Vec<usize>, Vec<usize>) {
     let mut out_deg = vec![0_usize; n];
     let mut in_deg = vec![0_usize; n];
     for &(u, v) in edges {
         out_deg[u] += 1;
         in_deg[v] += 1;
     }
-
     let (mut out_adj, mut out_cur) = Csr::allocate(&out_deg, 0_usize);
     let (mut in_adj, mut in_cur) = Csr::allocate(&in_deg, 0_usize);
     for &(u, v) in edges {
         out_adj.push_at(&mut out_cur, u, v);
         in_adj.push_at(&mut in_cur, v, u);
     }
+    (out_adj, in_adj, out_deg, in_deg)
+}
+
+/// Eades–Lin–Smyth (1993) linear-time Greedy FAS ordering on a single SCC.
+#[inline(never)]
+fn greedy_fas_order(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    let (out_adj, in_adj, mut out_deg, mut in_deg) = build_dir_csr(n, edges);
 
     let mut active = vec![true; n];
     let mut remaining = n;
@@ -240,18 +349,7 @@ fn greedy_fas_order(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
 /// `0..n` that strictly minimizes the number of reversed feedback arcs in the SCC.
 #[inline(never)]
 fn refine_fas_order_1opt(n: usize, edges: &[(usize, usize)], order: &mut Vec<usize>) {
-    let mut out_deg = vec![0_usize; n];
-    let mut in_deg = vec![0_usize; n];
-    for &(u, v) in edges {
-        out_deg[u] += 1;
-        in_deg[v] += 1;
-    }
-    let (mut out_adj, mut out_cur) = Csr::allocate(&out_deg, 0_usize);
-    let (mut in_adj, mut in_cur) = Csr::allocate(&in_deg, 0_usize);
-    for &(u, v) in edges {
-        out_adj.push_at(&mut out_cur, u, v);
-        in_adj.push_at(&mut in_cur, v, u);
-    }
+    let (out_adj, in_adj, _, _) = build_dir_csr(n, edges);
 
     let mut pos = vec![0_usize; n];
     for (p, &u) in order.iter().enumerate() {

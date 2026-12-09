@@ -1,6 +1,6 @@
 import { decodeResponse, decodeResponseView, encodeRequest } from "./codec.js";
-import { OrthelError } from "./errors.js";
-import { OTHL_VERSION, WASM_STATUS } from "./protocol.js";
+import { OrthelError, type OrthelErrorDetail } from "./errors.js";
+import { OTHL_VERSION, WASM_ERROR_DETAIL, WASM_STATUS } from "./protocol.js";
 import type {
   LayoutRunner,
   OrthelGraph,
@@ -18,13 +18,95 @@ interface OrthelWasmExports {
   orthel_layout(ptr: number, len: number): number;
   orthel_result_ptr(): number;
   orthel_result_len(): number;
+  orthel_last_error_code?: () => number;
+  orthel_last_error_param0?: () => number;
+  orthel_last_error_param1?: () => number;
+}
+
+function formatWasmErrorDetail(
+  code: number,
+  p0: number,
+  p1: number,
+): { message: string; detail: OrthelErrorDetail } {
+  switch (code) {
+    case WASM_ERROR_DETAIL.ABI_NULL_OR_EMPTY:
+      return {
+        message: "orthel: empty or null OTHL request buffer",
+        detail: { kind: "ABI_NULL_OR_EMPTY", code },
+      };
+    case WASM_ERROR_DETAIL.ABI_UNEXPECTED_EOF:
+      return {
+        message: "orthel: truncated OTHL binary request buffer",
+        detail: { kind: "ABI_UNEXPECTED_EOF", code },
+      };
+    case WASM_ERROR_DETAIL.ABI_INVALID_MAGIC:
+      return {
+        message: "orthel: invalid OTHL magic header",
+        detail: { kind: "ABI_INVALID_MAGIC", code },
+      };
+    case WASM_ERROR_DETAIL.ABI_UNSUPPORTED_VERSION:
+      return {
+        message: `orthel: unsupported OTHL ABI version ${p0}`,
+        detail: { kind: "ABI_UNSUPPORTED_VERSION", code, targetId: p0 },
+      };
+    case WASM_ERROR_DETAIL.ABI_INVALID_DISCRIMINANT:
+      return {
+        message: "orthel: invalid enum discriminant in OTHL request",
+        detail: { kind: "ABI_INVALID_DISCRIMINANT", code },
+      };
+    case WASM_ERROR_DETAIL.INVALID_NODE_DIMENSIONS:
+      return {
+        message: `orthel: node ${p0} has negative or non-finite dimensions`,
+        detail: { kind: "INVALID_NODE_DIMENSIONS", code, index: p0 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_PORT_OWNER:
+      return {
+        message: `orthel: port ${p0} references unknown node ${p1}`,
+        detail: { kind: "INVALID_PORT_OWNER", code, index: p0, targetId: p1 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_PORT_OFFSET:
+      return {
+        message: `orthel: port ${p0} has non-finite or out-of-range offset`,
+        detail: { kind: "INVALID_PORT_OFFSET", code, index: p0 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_EDGE_ENDPOINT:
+      return {
+        message: `orthel: edge ${p0} references unknown node ${p1}`,
+        detail: { kind: "INVALID_EDGE_ENDPOINT", code, index: p0, targetId: p1 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_EDGE_PORT:
+      return {
+        message: `orthel: edge ${p0} references invalid port ${p1}`,
+        detail: { kind: "INVALID_EDGE_PORT", code, index: p0, targetId: p1 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_EDGE_LABEL:
+      return {
+        message: `orthel: edge ${p0} has negative or non-finite label dimensions`,
+        detail: { kind: "INVALID_EDGE_LABEL", code, index: p0 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_GROUP_HIERARCHY:
+      return {
+        message: `orthel: group ${p0} is part of a cyclic parent hierarchy`,
+        detail: { kind: "INVALID_GROUP_HIERARCHY", code, targetId: p0 },
+      };
+    case WASM_ERROR_DETAIL.INVALID_OPTIONS:
+      return {
+        message: "orthel: layout options contain invalid or out-of-range parameters",
+        detail: { kind: "INVALID_OPTIONS", code },
+      };
+    default:
+      return {
+        message: `orthel: WASM error code ${code} (${p0}, ${p1})`,
+        detail: { kind: "UNKNOWN", code, index: p0, targetId: p1 },
+      };
+  }
 }
 
 export type WasmSource = BufferSource | Response | Promise<Response> | WebAssembly.Module;
 
 /**
  * Reusable synchronous handle to an instantiated `orthel.wasm` module.
- * Instantiates in sub-millisecond time due to the <100KB binary footprint.
+ * Reuse the initialized module across layout requests.
  */
 export class OrthelEngine implements LayoutRunner {
   readonly #exports: OrthelWasmExports;
@@ -57,10 +139,19 @@ export class OrthelEngine implements LayoutRunner {
       const mem = new Uint8Array(this.#exports.memory.buffer, ptr, requestBytes.byteLength);
       mem.set(requestBytes);
       const status = this.#exports.orthel_layout(ptr, requestBytes.byteLength);
-      if (status === WASM_STATUS.ABI_ERROR) {
-        throw new OrthelError("ABI_DECODE_ERROR", "orthel: ABI decoding failed in WASM module");
-      }
       if (status !== WASM_STATUS.OK) {
+        const errCode = this.#exports.orthel_last_error_code?.() ?? WASM_ERROR_DETAIL.NONE;
+        if (errCode !== WASM_ERROR_DETAIL.NONE) {
+          const p0 = this.#exports.orthel_last_error_param0?.() ?? 0;
+          const p1 = this.#exports.orthel_last_error_param1?.() ?? 0;
+          const formatted = formatWasmErrorDetail(errCode, p0, p1);
+          const kindCode =
+            status === WASM_STATUS.ABI_ERROR ? "ABI_DECODE_ERROR" : "LAYOUT_VALIDATION_ERROR";
+          throw new OrthelError(kindCode, formatted.message, formatted.detail);
+        }
+        if (status === WASM_STATUS.ABI_ERROR) {
+          throw new OrthelError("ABI_DECODE_ERROR", "orthel: ABI decoding failed in WASM module");
+        }
         throw new OrthelError(
           "LAYOUT_VALIDATION_ERROR",
           `orthel: graph validation or layout failed (status ${status})`,
@@ -106,9 +197,28 @@ export class OrthelEngine implements LayoutRunner {
 
 /**
  * Instantiate `orthel.wasm` from a `Response` (streaming), `ArrayBuffer`/`Uint8Array`,
- * or pre-compiled `WebAssembly.Module`.
+ * a pre-compiled `WebAssembly.Module`, or automatically from the bundled `orthel.wasm`
+ * adjacent to this package when `source` is omitted.
  */
-export async function initOrthel(source: WasmSource): Promise<OrthelEngine> {
+export async function initOrthel(source?: WasmSource): Promise<OrthelEngine> {
+  if (source === undefined) {
+    const wasmUrl = new URL("../wasm/orthel.wasm", import.meta.url);
+    if (wasmUrl.protocol === "file:") {
+      const fsSpec = "node:fs/promises";
+      const { readFile } = (await import(/* @vite-ignore */ fsSpec)) as {
+        readFile(u: URL): Promise<Uint8Array>;
+      };
+      const bytes = await readFile(wasmUrl);
+      const buffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+      const { instance } = await WebAssembly.instantiate(buffer);
+      return new OrthelEngine(instance);
+    }
+    return initOrthel(fetch(wasmUrl));
+  }
+
   if (source instanceof WebAssembly.Module) {
     const instance = await WebAssembly.instantiate(source);
     return new OrthelEngine(instance);

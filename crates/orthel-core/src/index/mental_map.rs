@@ -8,7 +8,7 @@ use crate::model::{Graph, NodePlacement, PreviousNodePos};
 use super::sort::sort_usize_by;
 
 /// Read-only index from `Node::id` to its [`PreviousNodePos`] snapshot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MentalMapIndex {
     nodes: Vec<PreviousNodePos>,
 }

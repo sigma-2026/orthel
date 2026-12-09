@@ -81,6 +81,24 @@ impl WasmSegregatedAlloc {
                 st.bins[bin] = (*head).next;
                 return head as *mut u8;
             }
+            // Fast path 1b: split a larger cached block downward to reuse high-water memory.
+            let mut k = bin + 1;
+            while k < NUM_BINS {
+                let larger = st.bins[k];
+                if !larger.is_null() {
+                    st.bins[k] = (*larger).next;
+                    let mut cur = k;
+                    while cur > bin {
+                        cur -= 1;
+                        let half = 1_usize << (MIN_BIN_SHIFT + cur as u32);
+                        let buddy = (larger as usize + half) as *mut FreeNode;
+                        (*buddy).next = st.bins[cur];
+                        st.bins[cur] = buddy;
+                    }
+                    return larger as *mut u8;
+                }
+                k += 1;
+            }
         }
 
         // Fast path 2: O(1) bump from current linear-memory frontier.

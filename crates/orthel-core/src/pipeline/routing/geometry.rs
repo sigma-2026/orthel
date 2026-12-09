@@ -257,6 +257,7 @@ pub(super) fn push_stub(pt: Point, side: PortSide, dist: f32) -> Point {
 
 /// Append a strictly orthogonal 3-segment (Z-shaped) hop connecting `a` to `b`
 /// via primary-axis channel track coordinate `track_coord`.
+#[allow(clippy::float_cmp)] // Even a subpixel offset needs a right-angle hop.
 pub(crate) fn append_channel_hop(
     out: &mut Vec<Point>,
     a: Point,
@@ -265,7 +266,7 @@ pub(crate) fn append_channel_hop(
     horizontal: bool,
 ) {
     let (sa, sb) = if horizontal { (a.y, b.y) } else { (a.x, b.x) };
-    if abs_f32(sa - sb) >= EPS {
+    if sa != sb {
         out.push(super::pt_ps(track_coord, sa, horizontal));
         out.push(super::pt_ps(track_coord, sb, horizontal));
     }
@@ -320,7 +321,7 @@ pub(crate) fn avoid_node_obstacles(
     if pts.len() < 2 || nodes.is_empty() {
         return pts;
     }
-    let clearance = base_clearance.clamp(2.0, 10.0);
+    let clearance = base_clearance.clamp(2.0, 18.0);
     let exempt_src = if point_strictly_inside(pts[0], &nodes[src_idx]) {
         src_idx
     } else {
@@ -554,16 +555,34 @@ fn place_edge_label(
     placed_labels: &[Rect],
     edge_spacing: f32,
 ) -> Point {
+    const HORIZ_MUL: [(i8, i8, u8); 8] = [
+        (0, -1, 0),
+        (0, 1, 1),
+        (-1, 0, 2),
+        (1, 0, 2),
+        (0, -2, 4),
+        (0, 2, 4),
+        (0, -3, 6),
+        (0, 3, 6),
+    ];
+    const RING_DIRS: [(i8, i8); 8] = [
+        (0, -1),
+        (0, 1),
+        (1, 0),
+        (-1, 0),
+        (1, -1),
+        (-1, -1),
+        (1, 1),
+        (-1, 1),
+    ];
     let points = &routes[route_idx].points;
     if points.is_empty() {
         return Point::default();
     }
 
-    // Collect up to 2 primary candidate segments (ordered by preference).
-    let mut segs: [(Point, Point, f32); 2] = [
-        (points[0], *points.last().unwrap_or(&points[0]), 0.0),
-        (points[0], points[0], -1.0),
-    ];
+    // Collect up to 3 primary candidate segments (ordered by preference).
+    let mut segs: [(Point, Point, f32); 3] = [(points[0], points[0], -1.0); 3];
+    segs[0] = (points[0], *points.last().unwrap_or(&points[0]), 0.0);
     let mut seg_count = 1_usize;
 
     if placement == crate::model::LabelPlacement::Tail && points.len() >= 2 {
@@ -571,23 +590,21 @@ fn place_edge_label(
     } else if placement == crate::model::LabelPlacement::Head && points.len() >= 2 {
         segs[0] = (points[points.len() - 2], points[points.len() - 1], 1.0);
     } else {
-        let mut best_len = -1.0_f32;
-        let mut second_len = -1.0_f32;
+        segs[0].2 = -1.0;
         for seg in points.windows(2) {
             let len = abs_f32(seg[1].x - seg[0].x) + abs_f32(seg[1].y - seg[0].y);
-            if len > best_len {
-                second_len = best_len;
+            if len > segs[0].2 {
+                segs[2] = segs[1];
                 segs[1] = segs[0];
-                best_len = len;
                 segs[0] = (seg[0], seg[1], len);
-            } else if len > second_len {
-                second_len = len;
+            } else if len > segs[1].2 {
+                segs[2] = segs[1];
                 segs[1] = (seg[0], seg[1], len);
+            } else if len > segs[2].2 {
+                segs[2] = (seg[0], seg[1], len);
             }
         }
-        if second_len >= 16.0 {
-            seg_count = 2;
-        }
+        seg_count = 1 + usize::from(segs[1].2 >= 16.0) + usize::from(segs[2].2 >= 16.0);
     }
 
     // Crisp visual attachment gap (~4px) so labels feel clearly bound to their edge.
@@ -601,32 +618,13 @@ fn place_edge_label(
 
     for (seg_rank, &(a, b, _)) in segs[..seg_count].iter().enumerate() {
         let is_horiz = abs_f32(a.y - b.y) <= EPS;
-        // 4 cardinal offsets around the anchor point, plus 2nd/3rd outward rings as fallback.
-        let offsets: [(f32, f32, u32); 8] = if is_horiz {
-            [
-                (0.0, -step_y, 0),       // above (snug)
-                (0.0, step_y, 1),        // below (snug)
-                (-step_x, 0.0, 2),       // left
-                (step_x, 0.0, 2),        // right
-                (0.0, -step_y * 2.0, 4), // above ring 2
-                (0.0, step_y * 2.0, 4),  // below ring 2
-                (0.0, -step_y * 3.0, 6), // above ring 3
-                (0.0, step_y * 3.0, 6),  // below ring 3
-            ]
-        } else {
-            [
-                (step_x, 0.0, 0),        // right (snug)
-                (-step_x, 0.0, 1),       // left (snug)
-                (0.0, -step_y, 2),       // above
-                (0.0, step_y, 2),        // below
-                (step_x * 2.0, 0.0, 4),  // right ring 2
-                (-step_x * 2.0, 0.0, 4), // left ring 2
-                (step_x * 3.0, 0.0, 6),  // right ring 3
-                (-step_x * 3.0, 0.0, 6), // left ring 3
-            ]
-        };
-
-        for &(ox, oy, ring_cost) in &offsets {
+        for &(mx, my, ring_cost_u8) in &HORIZ_MUL {
+            let ring_cost = u32::from(ring_cost_u8);
+            let (ox, oy) = if is_horiz {
+                (f32::from(mx) * step_x, f32::from(my) * step_y)
+            } else {
+                (-f32::from(my) * step_x, f32::from(mx) * step_y)
+            };
             for (f_idx, &raw_t) in fracs.iter().enumerate() {
                 let t = match placement {
                     crate::model::LabelPlacement::Tail => raw_t * 0.5,
@@ -677,9 +675,30 @@ fn place_edge_label(
         return pos;
     }
 
-    // Guaranteed obstacle-free fallback: stack below the lowest obstacle.
+    // Local 8-direction expanding radial ring search centered on the primary segment midpoint
+    // so crowded edge labels stay visually near their own edge instead of jumping far away.
     let (best_a, best_b, _) = segs[0];
-    let mut max_y = (best_a.y + best_b.y) * 0.5;
+    let mid_x = (best_a.x + best_b.x) * 0.5;
+    let mid_y = (best_a.y + best_b.y) * 0.5;
+    let ring_step_x = label_w * 0.55 + margin;
+    let ring_step_y = label_h * 0.55 + margin;
+    for ring in 1..=8_u32 {
+        let rf = ring as f32;
+        for &(dx, dy) in &RING_DIRS {
+            let cand = Rect::from_xywh(
+                (mid_x + f32::from(dx) * rf * ring_step_x - label_w * 0.5).max(0.0),
+                (mid_y + f32::from(dy) * rf * ring_step_y - label_h * 0.5).max(0.0),
+                label_w,
+                label_h,
+            );
+            if !rect_overlaps_any(cand, nodes, spatial, placed_labels) {
+                return Point::new(cand.min_x, cand.min_y);
+            }
+        }
+    }
+
+    // Guaranteed obstacle-free fallback: stack below the lowest obstacle.
+    let mut max_y = mid_y;
     for n in nodes {
         if n.y + n.height > max_y {
             max_y = n.y + n.height;
@@ -696,6 +715,7 @@ fn place_edge_label(
 
 /// Count how many routed orthogonal edge segments intersect `cand` (inflated by 1.5px
 /// stroke clearance so labels never touch or graze any line).
+#[inline(never)]
 fn count_edge_overlaps(cand: Rect, routes: &[crate::model::EdgeRoute]) -> u32 {
     let pad = 1.5_f32;
     let rx0 = cand.min_x - pad;
@@ -726,6 +746,7 @@ fn count_edge_overlaps(cand: Rect, routes: &[crate::model::EdgeRoute]) -> u32 {
     hits
 }
 
+#[inline(never)]
 fn rect_overlaps_any(
     cand: Rect,
     nodes: &[NodePlacement],
@@ -763,11 +784,12 @@ fn rects_overlap(a: Rect, b: Rect) -> bool {
 /// Remove consecutive duplicate and collinear redundant points while preserving
 /// strict 90-degree orthogonal segments.
 #[inline(never)]
+#[allow(clippy::float_cmp)] // Merging merely near-collinear runs would create a diagonal.
 pub(crate) fn simplify_orthogonal(points: Vec<Point>) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(points.len());
     for pt in points {
         if let Some(&last) = out.last() {
-            if abs_f32(last.x - pt.x) < EPS && abs_f32(last.y - pt.y) < EPS {
+            if last == pt {
                 continue;
             }
         }
@@ -775,8 +797,8 @@ pub(crate) fn simplify_orthogonal(points: Vec<Point>) -> Vec<Point> {
         if len >= 2 {
             let a = out[len - 2];
             let b = out[len - 1];
-            let same_x = abs_f32(a.x - b.x) < EPS && abs_f32(b.x - pt.x) < EPS;
-            let same_y = abs_f32(a.y - b.y) < EPS && abs_f32(b.y - pt.y) < EPS;
+            let same_x = a.x == b.x && b.x == pt.x;
+            let same_y = a.y == b.y && b.y == pt.y;
             if same_x || same_y {
                 out[len - 1] = pt;
                 continue;
@@ -823,6 +845,21 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+
+    #[test]
+    #[allow(clippy::float_cmp)] // Strict axis alignment is the invariant under test.
+    fn fractional_port_offset_keeps_a_strictly_orthogonal_hop() {
+        let a = Point::new(32., 0.);
+        let b = Point::new(32.0005, 100.);
+        let mut points = vec![a];
+        append_channel_hop(&mut points, a, b, 50., false);
+        let simplified = simplify_orthogonal(points);
+        assert_eq!(simplified.first(), Some(&a));
+        assert_eq!(simplified.last(), Some(&b));
+        assert!(simplified
+            .windows(2)
+            .all(|w| w[0].x == w[1].x || w[0].y == w[1].y));
+    }
 
     #[test]
     fn simplify_removes_duplicates_and_collinear_midpoints() {

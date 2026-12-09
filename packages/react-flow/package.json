@@ -2,15 +2,15 @@
   "name": "@orthel/react-flow",
   "version": "0.1.0-alpha.0",
   "description": "First-class React Flow & AI workflow canvas adapter for orthel with automatic Mental-Map incremental stability.",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/orthel/orthel.git",
+    "url": "https://github.com/sigma-2026/orthel.git",
     "directory": "packages/react-flow"
   },
-  "homepage": "https://github.com/orthel/orthel#readme",
+  "homepage": "https://github.com/sigma-2026/orthel#readme",
   "bugs": {
-    "url": "https://github.com/orthel/orthel/issues"
+    "url": "https://github.com/sigma-2026/orthel/issues"
   },
   "publishConfig": {
     "access": "public"
@@ -29,7 +29,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "keywords": [
     "react-flow",

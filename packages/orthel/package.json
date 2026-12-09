@@ -1,16 +1,16 @@
 {
   "name": "orthel",
   "version": "0.1.0-alpha.0",
-  "description": "Clean-room, MIT/Apache-2.0, sub-100KB orthogonal layered layout engine in Rust/WASM for modern web canvases.",
-  "license": "MIT OR Apache-2.0",
+  "description": "Clean-room, MIT, sub-70KiB gzipped orthogonal layered layout engine in Rust/WASM for modern web canvases.",
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/orthel/orthel.git",
+    "url": "https://github.com/sigma-2026/orthel.git",
     "directory": "packages/orthel"
   },
-  "homepage": "https://github.com/orthel/orthel#readme",
+  "homepage": "https://github.com/sigma-2026/orthel#readme",
   "bugs": {
-    "url": "https://github.com/orthel/orthel/issues"
+    "url": "https://github.com/sigma-2026/orthel/issues"
   },
   "publishConfig": {
     "access": "public"
@@ -45,7 +45,8 @@
     "dist",
     "wasm/orthel.wasm",
     "wasm/orthel-simd.wasm",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "keywords": [
     "graph-layout",

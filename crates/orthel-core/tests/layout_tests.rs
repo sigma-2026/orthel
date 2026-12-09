@@ -758,3 +758,210 @@ fn group_padding_top_aspect_ratio_model_order_fixed_ratio_and_head_tail_labels()
     assert!(preserved.nodes[0].y < preserved.nodes[1].y);
     assert!(preserved.nodes[2].y < preserved.nodes[3].y);
 }
+
+#[test]
+fn tree_layout_contour_tucking_narrows_asymmetric_trees_without_overlap() {
+    // Asymmetric tree: root (0) -> left child (1) with 4 leaves (3..6) at depth 2,
+    // and right child (2) with no depth-2 children.
+    // Naive subtree-span summation reserves 380 + 20 + 80 + 40 = 520px;
+    // Reingold-Tilford contour merging tucks (2) above (1)'s rightmost depth-2 leaves -> 420px.
+    let graph = Graph {
+        nodes: (0..7).map(|i| Node::new(i, 80.0, 40.0)).collect(),
+        edges: vec![
+            Edge::new(0, 0, 1),
+            Edge::new(1, 0, 2),
+            Edge::new(2, 1, 3),
+            Edge::new(3, 1, 4),
+            Edge::new(4, 1, 5),
+            Edge::new(5, 1, 6),
+        ],
+        ..Graph::default()
+    };
+    let opts = LayoutOptions {
+        direction: Direction::Down,
+        node_spacing: 20.0,
+        padding: 20.0,
+        algorithm: orthel_core::LayoutAlgorithm::Tree,
+        ..LayoutOptions::default()
+    };
+    let res = layout(&graph, &opts).expect("tree layout");
+    assert_no_node_overlap(&res.nodes);
+    for edge in &res.edges {
+        assert_strictly_orthogonal(&edge.points);
+    }
+    assert!(
+        res.width < 460.0,
+        "expected contour tucking width < 460 (vs naive 520), got {}",
+        res.width
+    );
+}
+
+#[test]
+fn force_layout_preserves_2d_separation_and_zero_overlap() {
+    // 2 disconnected clusters stacked vertically via Mental-Map prior (plus overlapping pairs).
+    let prev = PreviousLayout {
+        nodes: vec![
+            PreviousNodePos {
+                node_id: 0,
+                x: 100.0,
+                y: 100.0,
+                layer: 0,
+                order: 0,
+            },
+            PreviousNodePos {
+                node_id: 1,
+                x: 110.0,
+                y: 105.0,
+                layer: 0,
+                order: 1,
+            },
+            PreviousNodePos {
+                node_id: 2,
+                x: 100.0,
+                y: 500.0,
+                layer: 0,
+                order: 2,
+            },
+            PreviousNodePos {
+                node_id: 3,
+                x: 110.0,
+                y: 505.0,
+                layer: 0,
+                order: 3,
+            },
+        ],
+    };
+    let graph = Graph {
+        nodes: (0..4).map(|i| Node::new(i, 100.0, 48.0)).collect(),
+        edges: vec![Edge::new(0, 0, 1), Edge::new(1, 2, 3)],
+        previous_layout: Some(prev),
+        ..Graph::default()
+    };
+    let opts = LayoutOptions {
+        algorithm: orthel_core::LayoutAlgorithm::Force,
+        stability_weight: 0.9,
+        ..LayoutOptions::default()
+    };
+    let res = layout(&graph, &opts).expect("force layout");
+    assert_no_node_overlap(&res.nodes);
+    // Vertical separation between top cluster (0,1) and bottom cluster (2,3) should remain significant
+    let top_y = res.nodes[0].y.max(res.nodes[1].y);
+    let bot_y = res.nodes[2].y.min(res.nodes[3].y);
+    assert!(
+        bot_y > top_y + 100.0,
+        "expected 2D vertical cluster separation, got top_y={top_y}, bot_y={bot_y}"
+    );
+}
+
+#[test]
+fn cyclic_inter_group_graph_keeps_groups_cleanly_separated() {
+    // Group 1 (nodes 0, 1) <-> Group 2 (nodes 2, 3) bidirectional cycle across groups.
+    let graph = Graph {
+        nodes: vec![
+            Node::new(0, 100.0, 44.0).with_group(1),
+            Node::new(1, 100.0, 44.0).with_group(1),
+            Node::new(2, 100.0, 44.0).with_group(2),
+            Node::new(3, 100.0, 44.0).with_group(2),
+        ],
+        edges: vec![
+            Edge::new(0, 0, 1),
+            Edge::new(1, 1, 2),
+            Edge::new(2, 2, 3),
+            Edge::new(3, 3, 0),
+        ],
+        groups: vec![Group::new(1), Group::new(2)],
+        ..Graph::default()
+    };
+    let res = layout(&graph, &LayoutOptions::default()).expect("cyclic grouped layout");
+    assert_no_node_overlap(&res.nodes);
+    assert_eq!(res.groups.len(), 2);
+    let g1 = &res.groups[0];
+    let g2 = &res.groups[1];
+    let sep_x = g1.x + g1.width <= g2.x + 1e-2 || g2.x + g2.width <= g1.x + 1e-2;
+    let sep_y = g1.y + g1.height <= g2.y + 1e-2 || g2.y + g2.height <= g1.y + 1e-2;
+    assert!(
+        sep_x || sep_y,
+        "group bounding boxes must remain disjoint even with inter-group cycle: {g1:?} vs {g2:?}"
+    );
+}
+
+#[test]
+fn five_level_nested_groups_enclose_cleanly() {
+    let groups = vec![
+        Group::new(1),
+        Group::with_parent(2, 1),
+        Group::with_parent(3, 2),
+        Group::with_parent(4, 3),
+        Group::with_parent(5, 4),
+    ];
+    let graph = Graph {
+        nodes: vec![
+            Node::new(0, 90.0, 40.0).with_group(5),
+            Node::new(1, 90.0, 40.0).with_group(5),
+            Node::new(2, 90.0, 40.0).with_group(1),
+        ],
+        edges: vec![Edge::new(0, 0, 1), Edge::new(1, 1, 2)],
+        groups,
+        ..Graph::default()
+    };
+    let res = layout(&graph, &LayoutOptions::default()).expect("5-level nested layout");
+    assert_no_node_overlap(&res.nodes);
+    assert_eq!(res.groups.len(), 5);
+    for gid in 2..=5_u32 {
+        let child = res.groups.iter().find(|g| g.group_id == gid).unwrap();
+        let parent = res.groups.iter().find(|g| g.group_id == gid - 1).unwrap();
+        assert!(
+            parent.x <= child.x + 1e-2
+                && parent.y <= child.y + 1e-2
+                && parent.x + parent.width >= child.x + child.width - 1e-2
+                && parent.y + parent.height >= child.y + child.height - 1e-2,
+            "parent group {} failed to enclose child group {}",
+            parent.group_id,
+            child.group_id
+        );
+    }
+}
+
+#[test]
+fn crowded_edge_labels_stay_local_near_their_edge() {
+    // 6 parallel labeled edges between node 0 and node 1 (forcing dense label packing).
+    let edges: Vec<Edge> = (0..6)
+        .map(|i| Edge::new(i, 0, 1).with_label(56.0, 18.0))
+        .collect();
+    let graph = Graph {
+        nodes: vec![Node::new(0, 100.0, 50.0), Node::new(1, 100.0, 50.0)],
+        edges,
+        ..Graph::default()
+    };
+    let res = layout(&graph, &LayoutOptions::default()).expect("crowded edge labels");
+    assert_no_node_overlap(&res.nodes);
+    let max_node_bottom = res
+        .nodes
+        .iter()
+        .map(|n| n.y + n.height)
+        .fold(0.0_f32, f32::max);
+    // Labels should stay near the edge bundle rather than all dumping at the global bottom
+    let any_near_mid = res.edges.iter().any(|er| {
+        let lp = er.label_pos.expect("label_pos");
+        lp.y <= max_node_bottom + 40.0
+    });
+    assert!(any_near_mid, "at least some labels must stay near the edge");
+    // Verify no pairwise label-label overlap
+    let rects: Vec<(f32, f32, f32, f32)> = res
+        .edges
+        .iter()
+        .map(|er| {
+            let lp = er.label_pos.unwrap();
+            (lp.x, lp.y, 56.0, 18.0)
+        })
+        .collect();
+    for i in 0..rects.len() {
+        for j in (i + 1)..rects.len() {
+            let (ax, ay, aw, ah) = rects[i];
+            let (bx, by, bw, bh) = rects[j];
+            let sep_x = ax + aw <= bx + 1e-2 || bx + bw <= ax + 1e-2;
+            let sep_y = ay + ah <= by + 1e-2 || by + bh <= ay + 1e-2;
+            assert!(sep_x || sep_y, "labels {i} and {j} overlapped");
+        }
+    }
+}

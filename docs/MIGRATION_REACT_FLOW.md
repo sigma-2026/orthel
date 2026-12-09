@@ -1,6 +1,6 @@
 # 5-Minute React Flow Migration Guide (`dagre` & `elkjs` → `orthel`)
 
-Switch your React Flow (`@xyflow/react`) or Vue Flow canvas from **`dagre`** or **`elkjs`** to **`orthel`** in under 5 minutes — gaining **84 KB raw / 38 KB gzip** cold starts, **28× faster** layouts, **first-class fixed ports & 90° orthogonal routing**, **zero EPL/GPL legal friction (MIT / Apache-2.0)**, and **Mental-Map incremental stability** for AI workflow canvases.
+Switch your React Flow (`@xyflow/react`) or Vue Flow canvas from **`dagre`** or **`elkjs`** to **`orthel`** in under 5 minutes — gaining a **151.2 KiB raw / 67.7 KiB gzip** WASM core, **first-class fixed ports & 90° orthogonal routing**, **zero EPL/GPL legal friction (MIT)**, and **Mental-Map incremental stability** for AI workflow canvases.
 
 ## 1. Install
 
@@ -47,7 +47,7 @@ export function getLayoutedElements(nodes, edges, direction = "LR") {
 import orthelWasmUrl from "orthel/wasm?url"; // Vite / Webpack 5 / esbuild static asset URL
 import { createReactFlowLayout } from "@orthel/react-flow";
 
-// Instantiate once at module load (~0.5 ms compile, 38 KB gzip)
+// Instantiate once at module load (reuse the engine across edits)
 const orthel = await createReactFlowLayout(fetch(orthelWasmUrl), {
   direction: "LR",
   stabilityWeight: 0.8, // Low-churn Mental-Map updates when streaming/editing nodes
@@ -115,7 +115,7 @@ You have two paths depending on whether you already construct ELK JSON:
 // import ELK from "elkjs/lib/elk.bundled.js";
 // const elk = new ELK();
 
-// AFTER (~38 KB gzip instead of ~400 KB gzip, MIT/Apache-2.0 instead of EPL-2.0):
+// AFTER (~57 KiB gzip instead of ~400 KB gzip, MIT instead of EPL-2.0):
 import orthelWasmUrl from "orthel/wasm?url";
 import { initOrthel } from "orthel";
 import { ElkCompat } from "@orthel/elk-compat";

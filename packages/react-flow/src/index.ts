@@ -21,9 +21,9 @@ export {
   createReactFlowLayout,
   getOrthelEdgePath,
   layoutReactFlow,
-  routeReactFlowEdges,
   type OrthelEdgePathOptions,
   type OrthelEdgeRenderInfo,
   type ReactFlowLayouter,
-  type RouteReactFlowEdgesOptions,
 } from "./quick.js";
+export { FlowRoutingSession, routeReactFlowEdges, type RouteReactFlowEdgesOptions, type MeasuredHandle } from "./drag.js";
+export { createFlowStream, type FlowScene, type FlowStateEvent, type FlowStreamOptions } from "./stream.js";

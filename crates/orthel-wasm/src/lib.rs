@@ -1,7 +1,7 @@
 //! `orthel-wasm` — Minimal raw WebAssembly exports for `orthel`.
 //!
 //! Intentionally avoids `wasm-bindgen`, `serde`, and `serde_json` to keep the
-//! compiled `.wasm` binary well under 100 KB uncompressed (< 40 KB gzipped)
+//! compiled `.wasm` binary within the <= 160 KiB raw / <= 70 KiB gzipped budget
 //! and universally compatible with Browsers, Web Workers, Cloudflare Workers,
 //! Deno, Bun, and Node.js without requiring `simd128` or Reference Types.
 
@@ -17,7 +17,13 @@ mod state;
 use core::slice;
 
 use state::ResultStore;
-pub use state::{STATUS_ABI_ERROR, STATUS_LAYOUT_ERROR, STATUS_OK};
+pub use state::{
+    ERR_ABI_INVALID_DISCRIMINANT, ERR_ABI_INVALID_MAGIC, ERR_ABI_NULL_OR_EMPTY,
+    ERR_ABI_UNEXPECTED_EOF, ERR_ABI_UNSUPPORTED_VERSION, ERR_INVALID_EDGE_ENDPOINT,
+    ERR_INVALID_EDGE_LABEL, ERR_INVALID_EDGE_PORT, ERR_INVALID_GROUP_HIERARCHY,
+    ERR_INVALID_NODE_DIMENSIONS, ERR_INVALID_OPTIONS, ERR_INVALID_PORT_OFFSET,
+    ERR_INVALID_PORT_OWNER, ERR_NONE, STATUS_ABI_ERROR, STATUS_LAYOUT_ERROR, STATUS_OK,
+};
 
 static LAST_RESULT: ResultStore = ResultStore::new();
 
@@ -63,19 +69,58 @@ pub unsafe extern "C" fn orthel_dealloc(ptr: *mut u8, len: usize) {
 #[no_mangle]
 pub unsafe extern "C" fn orthel_layout(ptr: *const u8, len: usize) -> u32 {
     if ptr.is_null() || len == 0 {
-        LAST_RESULT.clear();
+        LAST_RESULT.set_error(ERR_ABI_NULL_OR_EMPTY, 0, 0);
         return STATUS_ABI_ERROR;
     }
 
     let input = slice::from_raw_parts(ptr, len);
-    let Ok((graph, options)) = orthel_abi::decode_request(input) else {
-        LAST_RESULT.clear();
-        return STATUS_ABI_ERROR;
+    let (graph, options) = match orthel_abi::decode_request(input) {
+        Ok(decoded) => decoded,
+        Err(err) => {
+            let (code, p0) = match err {
+                orthel_abi::AbiError::UnexpectedEof => (ERR_ABI_UNEXPECTED_EOF, 0),
+                orthel_abi::AbiError::InvalidMagic => (ERR_ABI_INVALID_MAGIC, 0),
+                orthel_abi::AbiError::UnsupportedVersion(v) => (ERR_ABI_UNSUPPORTED_VERSION, v),
+                orthel_abi::AbiError::InvalidDiscriminant => (ERR_ABI_INVALID_DISCRIMINANT, 0),
+            };
+            LAST_RESULT.set_error(code, p0, 0);
+            return STATUS_ABI_ERROR;
+        }
     };
 
-    let Ok(result) = orthel_core::layout(&graph, &options) else {
-        LAST_RESULT.clear();
-        return STATUS_LAYOUT_ERROR;
+    let result = match orthel_core::layout(&graph, &options) {
+        Ok(res) => res,
+        Err(err) => {
+            let (code, p0, p1) = match err {
+                orthel_core::OrthelError::InvalidNodeDimensions { node_index } => {
+                    (ERR_INVALID_NODE_DIMENSIONS, node_index as u32, 0)
+                }
+                orthel_core::OrthelError::InvalidPortOwner {
+                    port_index,
+                    node_id,
+                } => (ERR_INVALID_PORT_OWNER, port_index as u32, node_id),
+                orthel_core::OrthelError::InvalidPortOffset { port_index } => {
+                    (ERR_INVALID_PORT_OFFSET, port_index as u32, 0)
+                }
+                orthel_core::OrthelError::InvalidEdgeEndpoint {
+                    edge_index,
+                    node_id,
+                } => (ERR_INVALID_EDGE_ENDPOINT, edge_index as u32, node_id),
+                orthel_core::OrthelError::InvalidEdgePort {
+                    edge_index,
+                    port_id,
+                } => (ERR_INVALID_EDGE_PORT, edge_index as u32, port_id),
+                orthel_core::OrthelError::InvalidEdgeLabel { edge_index } => {
+                    (ERR_INVALID_EDGE_LABEL, edge_index as u32, 0)
+                }
+                orthel_core::OrthelError::InvalidGroupHierarchy { group_id } => {
+                    (ERR_INVALID_GROUP_HIERARCHY, group_id, 0)
+                }
+                orthel_core::OrthelError::InvalidOptions => (ERR_INVALID_OPTIONS, 0, 0),
+            };
+            LAST_RESULT.set_error(code, p0, p1);
+            return STATUS_LAYOUT_ERROR;
+        }
     };
 
     LAST_RESULT.store(orthel_abi::encode_response(&result));
@@ -92,6 +137,24 @@ pub extern "C" fn orthel_result_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn orthel_result_len() -> usize {
     unsafe { LAST_RESULT.len() }
+}
+
+/// Structured diagnostic code for the most recent `orthel_layout` failure (`0` on success).
+#[no_mangle]
+pub extern "C" fn orthel_last_error_code() -> u32 {
+    unsafe { LAST_RESULT.error_detail().0 }
+}
+
+/// First diagnostic parameter (e.g., offending node/port/edge/group index) for the latest error.
+#[no_mangle]
+pub extern "C" fn orthel_last_error_param0() -> u32 {
+    unsafe { LAST_RESULT.error_detail().1 }
+}
+
+/// Second diagnostic parameter (e.g., referenced unknown node/port id) for the latest error.
+#[no_mangle]
+pub extern "C" fn orthel_last_error_param1() -> u32 {
+    unsafe { LAST_RESULT.error_detail().2 }
 }
 
 #[cfg(test)]
@@ -154,11 +217,31 @@ mod tests {
             orthel_dealloc(ptr, req.len());
         }
 
-        // A failed call must leave no stale result behind.
+        // A failed call must leave no stale result behind and must record structured error details.
         assert_eq!(
             orthel_result_len(),
             0,
             "failed layout must clear the result buffer"
         );
+        assert_eq!(orthel_last_error_code(), ERR_INVALID_NODE_DIMENSIONS);
+        assert_eq!(orthel_last_error_param0(), 0);
+        assert_eq!(orthel_last_error_param1(), 0);
+
+        // Edge referencing an invalid port surfaces ERR_INVALID_EDGE_PORT with edge_index & port_id.
+        let bad_edge_port = Graph {
+            nodes: vec![Node::new(1, 80.0, 40.0), Node::new(2, 80.0, 40.0)],
+            edges: vec![Edge::with_ports(0, 0, 9, 1, 0)],
+            ..Graph::default()
+        };
+        let req2 = orthel_abi::encode_request(&bad_edge_port, &LayoutOptions::default());
+        unsafe {
+            let ptr = orthel_alloc(req2.len());
+            core::ptr::copy_nonoverlapping(req2.as_ptr(), ptr, req2.len());
+            assert_eq!(orthel_layout(ptr, req2.len()), STATUS_LAYOUT_ERROR);
+            orthel_dealloc(ptr, req2.len());
+        }
+        assert_eq!(orthel_last_error_code(), ERR_INVALID_EDGE_PORT);
+        assert_eq!(orthel_last_error_param0(), 0);
+        assert_eq!(orthel_last_error_param1(), 9);
     }
 }

@@ -9,8 +9,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::geom::AxisFrame;
-use crate::index::sort::sort_ord;
+use crate::index::sort::{sort_ord, sort_usize_by};
 use crate::index::Csr;
+use crate::model::{Direction, PortConstraint, PortSide};
 use crate::pipeline::ir::{OrderedGraph, PipelineContext, PlacedGraph};
 use crate::pipeline::traits::CoordinateAssigner;
 
@@ -51,7 +52,7 @@ pub(super) fn compute_bk_centers(
         return (Vec::new(), ctx.options.padding * 2.0);
     }
 
-    let bk = BkGraph::from_ordered(ordered);
+    let bk = BkGraph::from_ordered(ctx, ordered, frame);
     let conflicts = mark_type1_conflicts(&bk);
 
     let layouts = [
@@ -79,11 +80,138 @@ struct BkGraph<'a> {
     lower_nbrs: Csr<(u32, u32)>,
     /// Segment `is_inner_segment` flag by segment index.
     is_inner: Vec<bool>,
+    segs: &'a [crate::pipeline::ir::SegmentEdge],
+    seg_src_off: Vec<f32>,
+    seg_tgt_off: Vec<f32>,
+    seg_src_iv: Vec<(f32, f32)>,
+    seg_tgt_iv: Vec<(f32, f32)>,
+    seg_skip: Vec<bool>,
+}
+
+fn compute_port_secondary_offsets(
+    ctx: &PipelineContext<'_>,
+    ordered: &OrderedGraph,
+    pos_in_layer: &[usize],
+    frame: AxisFrame,
+) -> Vec<f32> {
+    let port_count = ctx.graph.ports.len();
+    if port_count == 0 {
+        return Vec::new();
+    }
+    let layered = &ordered.layered;
+    let dir = ctx.options.direction;
+    let horiz = dir.is_horizontal();
+    let real_count = layered.real_node_count;
+
+    let mut nbr_layer_acc = vec![(0.0_f32, 0.0_f32, 0_u32); port_count];
+    for e in &ctx.graph.edges {
+        let la = layered.layer_of_node[e.source_node as usize] as f32;
+        let lb = layered.layer_of_node[e.target_node as usize] as f32;
+        let pa = pos_in_layer[e.source_node as usize] as f32;
+        let pb = pos_in_layer[e.target_node as usize] as f32;
+        if let Some(pid) = e.source_port {
+            let a = &mut nbr_layer_acc[pid as usize];
+            a.0 += lb;
+            a.1 += pb;
+            a.2 += 1;
+        }
+        if let Some(pid) = e.target_port {
+            let a = &mut nbr_layer_acc[pid as usize];
+            a.0 += la;
+            a.1 += pa;
+            a.2 += 1;
+        }
+    }
+
+    let mut side_buckets: Vec<Vec<usize>> = vec![Vec::new(); ctx.graph.nodes.len() * 5];
+    let mut avg_pos = vec![0.0_f32; port_count];
+    for (idx, port) in ctx.graph.ports.iter().enumerate() {
+        let ni = port.node_index as usize;
+        let constraint = ctx.graph.nodes[ni].port_constraint;
+        let (lsum, psum, cnt) = nbr_layer_acc[idx];
+        if cnt > 0 {
+            avg_pos[idx] = psum / (cnt as f32);
+        } else {
+            avg_pos[idx] = port.order as f32;
+        }
+        let side = if port.side != PortSide::Auto && constraint != PortConstraint::Free {
+            port.side
+        } else if cnt > 0 {
+            let owner_l = layered.layer_of_node[ni] as f32;
+            let forward = (lsum / (cnt as f32)) >= owner_l;
+            match (dir, forward) {
+                (Direction::Right, true) | (Direction::Left, false) => PortSide::East,
+                (Direction::Right, false) | (Direction::Left, true) => PortSide::West,
+                (Direction::Down, true) | (Direction::Up, false) => PortSide::South,
+                (Direction::Down, false) | (Direction::Up, true) => PortSide::North,
+            }
+        } else {
+            crate::pipeline::routing::geometry::default_source_side(dir, false)
+        };
+        side_buckets[ni * 5 + (side as usize)].push(idx);
+    }
+
+    let mut offsets = vec![0.0_f32; port_count];
+    for (key, bucket) in side_buckets.iter_mut().enumerate() {
+        if bucket.is_empty() {
+            continue;
+        }
+        let ni = key / 5;
+        let side = PortSide::from_u8((key % 5) as u8).unwrap_or(PortSide::Auto);
+        if crate::pipeline::routing::geometry::is_perpendicular_side(side, horiz) {
+            for &pid in bucket.iter() {
+                offsets[pid] = f32::NAN;
+            }
+            continue;
+        }
+        let constraint = ctx.graph.nodes[ni].port_constraint;
+        let by_score = matches!(constraint, PortConstraint::Free | PortConstraint::FixedSide);
+        sort_usize_by(bucket, &mut |a, b| {
+            let ord = if by_score {
+                crate::geom::math::cmp_f32(avg_pos[a], avg_pos[b])
+            } else {
+                core::cmp::Ordering::Equal
+            };
+            ord.then_with(|| ctx.graph.ports[a].order.cmp(&ctx.graph.ports[b].order))
+                .then_with(|| ctx.graph.ports[a].id.cmp(&ctx.graph.ports[b].id))
+        });
+
+        let s_dim = vertex_secondary_dim(ctx, real_count, ni, frame);
+        let count = bucket.len() as f32;
+        for (slot, &pid) in bucket.iter().enumerate() {
+            let port = &ctx.graph.ports[pid];
+            offsets[pid] = if constraint == PortConstraint::FixedPosition {
+                let coord = if horiz { port.offset_y } else { port.offset_x };
+                coord - s_dim * 0.5
+            } else if constraint == PortConstraint::FixedRatio {
+                let raw_ratio = if matches!(side, PortSide::East | PortSide::West) {
+                    if port.offset_y != 0.0 || port.offset_x == 0.0 || port.offset_x >= 1.0 {
+                        port.offset_y
+                    } else {
+                        port.offset_x
+                    }
+                } else {
+                    port.offset_x
+                };
+                (crate::geom::math::clamp_f32(raw_ratio, 0.0, 1.0) - 0.5) * s_dim
+            } else {
+                let t = ((slot as f32) + 1.0) / (count + 1.0);
+                (t - 0.5) * s_dim
+            };
+        }
+    }
+
+    offsets
 }
 
 impl<'a> BkGraph<'a> {
-    fn from_ordered(ordered: &'a OrderedGraph) -> Self {
+    fn from_ordered(
+        ctx: &PipelineContext<'_>,
+        ordered: &'a OrderedGraph,
+        frame: AxisFrame,
+    ) -> Self {
         let layered = &ordered.layered;
+        let real_count = layered.real_node_count;
         let total_count = layered.total_node_count;
         let mut pos_in_layer = vec![0_usize; total_count];
         for layer in &layered.layers {
@@ -92,14 +220,64 @@ impl<'a> BkGraph<'a> {
             }
         }
 
+        let port_offsets = compute_port_secondary_offsets(ctx, ordered, &pos_in_layer, frame);
+
         let mut up_deg = vec![0_usize; total_count];
         let mut lo_deg = vec![0_usize; total_count];
-        let mut is_inner = Vec::with_capacity(layered.segment_edges.len());
+        let seg_count = layered.segment_edges.len();
+        let mut is_inner = Vec::with_capacity(seg_count);
+        let mut seg_src_off = vec![0.0_f32; seg_count];
+        let mut seg_tgt_off = vec![0.0_f32; seg_count];
+        let mut seg_src_iv = vec![(0.0_f32, 0.0_f32); seg_count];
+        let mut seg_tgt_iv = vec![(0.0_f32, 0.0_f32); seg_count];
+        let mut seg_skip = vec![false; seg_count];
+        let mut seg_src_portless = vec![false; seg_count];
+        let mut seg_tgt_portless = vec![false; seg_count];
 
-        for seg in &layered.segment_edges {
+        for (seg_idx, seg) in layered.segment_edges.iter().enumerate() {
             is_inner.push(seg.is_inner_segment);
             lo_deg[seg.source] += 1;
             up_deg[seg.target] += 1;
+
+            let orig = &ctx.graph.edges[seg.original_edge_index];
+            let we = &layered.acyclic.edges[seg.original_edge_index];
+            let outer_fb =
+                we.reversed && (orig.source_port.is_some() || orig.target_port.is_some());
+            if outer_fb {
+                seg_skip[seg_idx] = true;
+            }
+            let (eff_src_port, eff_tgt_port) = if we.reversed {
+                (orig.target_port, orig.source_port)
+            } else {
+                (orig.source_port, orig.target_port)
+            };
+
+            if seg.source < real_count {
+                if let Some(pid) = eff_src_port {
+                    let off = port_offsets[pid as usize];
+                    if off.is_nan() {
+                        seg_skip[seg_idx] = true;
+                    } else {
+                        seg_src_off[seg_idx] = off;
+                        seg_src_iv[seg_idx] = (off, off);
+                    }
+                } else {
+                    seg_src_portless[seg_idx] = true;
+                }
+            }
+            if seg.target < real_count {
+                if let Some(pid) = eff_tgt_port {
+                    let off = port_offsets[pid as usize];
+                    if off.is_nan() {
+                        seg_skip[seg_idx] = true;
+                    } else {
+                        seg_tgt_off[seg_idx] = off;
+                        seg_tgt_iv[seg_idx] = (off, off);
+                    }
+                } else {
+                    seg_tgt_portless[seg_idx] = true;
+                }
+            }
         }
 
         let (mut upper_nbrs, mut up_cur) = Csr::allocate(&up_deg, (0_u32, 0_u32));
@@ -132,8 +310,44 @@ impl<'a> BkGraph<'a> {
             }
         }
 
+        let desired_px = (ctx.options.edge_spacing * 0.5).max(6.0);
+        for v in 0..real_count {
+            let span_s = vertex_secondary_dim(ctx, real_count, v, frame);
+            for (row, is_portless_arr, iv_arr) in [
+                (lower_nbrs.row(v), &seg_src_portless, &mut seg_src_iv),
+                (upper_nbrs.row(v), &seg_tgt_portless, &mut seg_tgt_iv),
+            ] {
+                let mut cnt = 0_usize;
+                for &(_, seg_u32) in row {
+                    let seg_idx = seg_u32 as usize;
+                    if !seg_skip[seg_idx] && is_portless_arr[seg_idx] {
+                        cnt += 1;
+                    }
+                }
+                if cnt == 0 {
+                    continue;
+                }
+                let gap_s = (0.84 * span_s / (cnt as f32)).min(desired_px);
+                let mut slot_idx = 0_usize;
+                for &(_, seg_u32) in row {
+                    let seg_idx = seg_u32 as usize;
+                    if !seg_skip[seg_idx] && is_portless_arr[seg_idx] {
+                        let lo = -0.42 * span_s + (slot_idx as f32) * gap_s;
+                        let hi = 0.42 * span_s - ((cnt - 1 - slot_idx) as f32) * gap_s;
+                        iv_arr[seg_idx] = if lo <= hi {
+                            (lo, hi)
+                        } else {
+                            let mid = 0.5 * (lo + hi);
+                            (mid, mid)
+                        };
+                        slot_idx += 1;
+                    }
+                }
+            }
+        }
+
         Self {
-            real_count: layered.real_node_count,
+            real_count,
             total_count,
             layers: &layered.layers,
             layer_of: &layered.layer_of_node,
@@ -141,6 +355,12 @@ impl<'a> BkGraph<'a> {
             upper_nbrs,
             lower_nbrs,
             is_inner,
+            segs: &layered.segment_edges,
+            seg_src_off,
+            seg_tgt_off,
+            seg_src_iv,
+            seg_tgt_iv,
+            seg_skip,
         }
     }
 }
@@ -202,8 +422,9 @@ fn compute_biased_layout(
     left_to_right: bool,
     frame: AxisFrame,
 ) -> Vec<f32> {
-    let (root, align) = vertical_alignment(bk, conflicts, top_to_bottom, left_to_right);
-    horizontal_compaction(ctx, bk, &root, &align, left_to_right, frame)
+    let (root, align, inner_shift) =
+        vertical_alignment(bk, conflicts, top_to_bottom, left_to_right);
+    horizontal_compaction(ctx, bk, &root, &align, &inner_shift, left_to_right, frame)
 }
 
 /// Brandes–Köpf Algorithm 2: align vertices to median upper/lower neighbors without crossings.
@@ -212,14 +433,15 @@ fn vertical_alignment(
     conflicts: &[bool],
     top_to_bottom: bool,
     left_to_right: bool,
-) -> (Vec<usize>, Vec<usize>) {
+) -> (Vec<usize>, Vec<usize>, Vec<f32>) {
     let total = bk.total_count;
     let mut root: Vec<usize> = crate::index::sort::iota(total);
     let mut align: Vec<usize> = crate::index::sort::iota(total);
+    let mut inner_shift = vec![0.0_f32; total];
 
     let layer_count = bk.layers.len();
     if layer_count <= 1 {
-        return (root, align);
+        return (root, align, inner_shift);
     }
 
     for step in 0..(layer_count - 1) {
@@ -256,7 +478,7 @@ fn vertical_alignment(
                 let (nbr_u32, seg_u32) = nbrs[med];
                 let nbr = nbr_u32 as usize;
                 let seg_idx = seg_u32 as usize;
-                if conflicts[seg_idx] {
+                if conflicts[seg_idx] || bk.seg_skip[seg_idx] {
                     continue;
                 }
                 let pos_nbr = bk.pos_in_layer[nbr];
@@ -274,13 +496,19 @@ fn vertical_alignment(
                     align[nbr] = vertex;
                     root[vertex] = root[nbr];
                     align[vertex] = root[vertex];
+                    let delta_shift = if top_to_bottom {
+                        bk.seg_src_off[seg_idx] - bk.seg_tgt_off[seg_idx]
+                    } else {
+                        bk.seg_tgt_off[seg_idx] - bk.seg_src_off[seg_idx]
+                    };
+                    inner_shift[vertex] = inner_shift[nbr] + delta_shift;
                     last_aligned_pos = Some(pos_nbr);
                 }
             }
         }
     }
 
-    (root, align)
+    (root, align, inner_shift)
 }
 
 /// Brandes–Köpf Algorithm 3 (stack-safe iterative variant): pack aligned blocks tightly
@@ -290,6 +518,7 @@ fn horizontal_compaction(
     bk: &BkGraph<'_>,
     root: &[usize],
     align: &[usize],
+    inner_shift: &[f32],
     left_to_right: bool,
     frame: AxisFrame,
 ) -> Vec<f32> {
@@ -322,6 +551,7 @@ fn horizontal_compaction(
                     cur_root,
                     root,
                     align,
+                    inner_shift,
                     left_to_right,
                     frame,
                     &mut sink,
@@ -356,6 +586,7 @@ fn horizontal_compaction(
     }
 
     // Apply class shifts (computed in positive compaction space) before mirroring for right-to-left.
+    let sign = if left_to_right { 1.0_f32 } else { -1.0_f32 };
     let mut coords = vec![0.0_f32; n];
     for v in 0..n {
         let r = root[v];
@@ -364,7 +595,7 @@ fn horizontal_compaction(
         if shift[s].is_finite() {
             coord += shift[s];
         }
-        coords[v] = if left_to_right { coord } else { -coord };
+        coords[v] = sign * coord + inner_shift[v];
     }
 
     coords
@@ -377,29 +608,33 @@ fn place_single_block(
     v: usize,
     root: &[usize],
     align: &[usize],
+    inner_shift: &[f32],
     left_to_right: bool,
     frame: AxisFrame,
     sink: &mut [usize],
     shift: &mut [f32],
     x: &mut [f32],
 ) {
+    let sign = if left_to_right { 1.0_f32 } else { -1.0_f32 };
     x[v] = 0.0;
     let mut w = v;
     loop {
         if let Some(pred) = layer_neighbor(bk, w, left_to_right) {
             let u = root[pred];
             if !x[u].is_nan() {
-                let delta = center_distance(ctx, bk.real_count, pred, w, frame);
+                let (first, second) = if left_to_right { (pred, w) } else { (w, pred) };
+                let delta = center_distance(ctx, bk.real_count, first, second, frame);
+                let eff_delta = delta + sign * (inner_shift[pred] - inner_shift[w]);
                 if sink[v] == v {
                     sink[v] = sink[u];
                 }
                 if sink[v] == sink[u] {
-                    let candidate = x[u] + delta;
+                    let candidate = x[u] + eff_delta;
                     if candidate > x[v] {
                         x[v] = candidate;
                     }
                 } else {
-                    let candidate = x[v] - x[u] - delta;
+                    let candidate = x[v] - x[u] - eff_delta;
                     if candidate < shift[sink[u]] {
                         shift[sink[u]] = candidate;
                     }
@@ -494,6 +729,42 @@ fn combine_median_balanced(
             vals.swap(1, 2);
         }
         combined[v] = 0.5 * (vals[1] + vals[2]);
+    }
+
+    // Averaging the four aligned layouts breaks the straight blocks each one built, so keep a
+    // single aligned layout whenever it yields strictly more straight (face-overlapping) segments.
+    let straight = |c: &dyn Fn(usize) -> f32| -> usize {
+        bk.segs
+            .iter()
+            .enumerate()
+            .filter(|&(i, s)| {
+                if bk.seg_skip[i] {
+                    return false;
+                }
+                let cs = c(s.source);
+                let ct = c(s.target);
+                let (sl, sh) = bk.seg_src_iv[i];
+                let (tl, th) = bk.seg_tgt_iv[i];
+                cs + sl <= ct + th + 0.25 && ct + tl <= cs + sh + 0.25
+            })
+            .count()
+    };
+    let mut best_score = straight(&|v| combined[v]);
+    let mut best = usize::MAX;
+    let mut best_span = f32::INFINITY;
+    for i in 0..4 {
+        let sc = straight(&|v| layouts[i][v] + shifts[i]);
+        let span = maxs[i] - mins[i];
+        if sc > best_score || (best != usize::MAX && sc == best_score && span < best_span - 0.5) {
+            best_score = sc;
+            best = i;
+            best_span = span;
+        }
+    }
+    if best != usize::MAX {
+        for v in 0..n {
+            combined[v] = layouts[best][v] + shifts[best];
+        }
     }
 
     combined

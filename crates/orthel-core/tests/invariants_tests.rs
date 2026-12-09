@@ -572,3 +572,172 @@ fn multi_component_preserves_unique_layer_order() {
         );
     }
 }
+
+fn reference_dag() -> Graph {
+    let mut state = 1_u32;
+    let mut draw = |n: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((u64::from(state) * u64::from(n)) >> 32) as u32
+    };
+    let nodes = (0..32)
+        .map(|id| Node::new(id, (48 + draw(160)) as f32, (30 + draw(38)) as f32))
+        .collect();
+    let mut edges = Vec::new();
+    for id in 1..32 {
+        let p = draw(id);
+        edges.push(Edge::new(edges.len() as u32, p, id));
+        if id > 2 && draw(100) < 45 {
+            let q = draw(id - 1);
+            edges.push(Edge::new(edges.len() as u32, q + u32::from(q >= p), id));
+        }
+    }
+    Graph {
+        nodes,
+        edges,
+        ..Graph::default()
+    }
+}
+
+/// Shared, independently generated reference DAG #1. Node widths vary by more
+/// than 3x; there are long skips and reconverging branches, with no fixed ports.
+#[test]
+#[allow(clippy::float_cmp)] // Verify exact, not approximate, axis alignment.
+fn ordinary_dag_is_compact_orthogonal_and_replays_in_all_directions() {
+    let graph = reference_dag();
+    for direction in [
+        Direction::Down,
+        Direction::Up,
+        Direction::Left,
+        Direction::Right,
+    ] {
+        let opts = LayoutOptions {
+            direction,
+            padding: 0.,
+            node_spacing: 32.,
+            layer_spacing: 64.,
+            ..LayoutOptions::default()
+        };
+        let res = layout(&graph, &opts).unwrap();
+        assert_layout_invariants(&graph, &res, &opts);
+        let mut crossings = 0;
+        for (i, e) in res.edges.iter().enumerate() {
+            assert!(!e.was_reversed);
+            for pair in e.points.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                assert!(a.x == b.x || a.y == b.y);
+                for other in &res.edges[..i] {
+                    for seg in other.points.windows(2) {
+                        let (c, d) = (seg[0], seg[1]);
+                        let inside =
+                            |x: f32, y: f32, z: f32| y.min(z) + 0.25 < x && x < y.max(z) - 0.25;
+                        if (a.y == b.y
+                            && c.x == d.x
+                            && inside(c.x, a.x, b.x)
+                            && inside(a.y, c.y, d.y))
+                            || (a.x == b.x
+                                && c.y == d.y
+                                && inside(a.x, c.x, d.x)
+                                && inside(c.y, a.y, b.y))
+                        {
+                            crossings += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if direction == Direction::Down {
+            // The former drawing occupied 2066 px and had 21 proper intersections.
+            assert!(
+                res.width <= 1600. && crossings <= 19,
+                "{} px, {crossings} crossings",
+                res.width
+            );
+        }
+        let mut replay = graph.clone();
+        replay.previous_layout = Some(PreviousLayout {
+            nodes: res
+                .nodes
+                .iter()
+                .map(|n| PreviousNodePos {
+                    node_id: n.id,
+                    x: n.x,
+                    y: n.y,
+                    layer: n.layer,
+                    order: n.order,
+                })
+                .collect(),
+        });
+        assert_eq!(res, layout(&replay, &opts).unwrap());
+    }
+}
+
+#[test]
+#[allow(clippy::float_cmp)] // Test exact horizontal/vertical runs in all four frames.
+fn side_elbows_require_free_nodes_and_replay_exactly() {
+    let bends =
+        |r: &orthel_core::LayoutResult| r.edges.iter().map(|e| e.points.len() - 2).sum::<usize>();
+    for dir in [
+        Direction::Down,
+        Direction::Up,
+        Direction::Left,
+        Direction::Right,
+    ] {
+        let opts = LayoutOptions {
+            direction: dir,
+            padding: 0.,
+            node_spacing: 32.,
+            layer_spacing: 64.,
+            ..LayoutOptions::default()
+        };
+        let mut g = reference_dag();
+        for mixed in [false, true] {
+            for n in &mut g.nodes {
+                n.port_constraint = if !mixed || n.id % 2 == 0 {
+                    PortConstraint::Free
+                } else {
+                    PortConstraint::FixedSide
+                };
+            }
+            let r = layout(&g, &opts).unwrap();
+            assert_layout_invariants(&g, &r, &opts);
+            let mut side_ends = 0;
+            for (e, line) in g.edges.iter().zip(&r.edges) {
+                let p = &line.points;
+                for (idx, a, b) in [
+                    (e.source_node, p[0], p[1]),
+                    (e.target_node, p[p.len() - 1], p[p.len() - 2]),
+                ] {
+                    assert!(a.x == b.x || a.y == b.y);
+                    let side = if dir.is_horizontal() {
+                        a.x == b.x
+                    } else {
+                        a.y == b.y
+                    };
+                    if side {
+                        assert_eq!(g.nodes[idx as usize].port_constraint, PortConstraint::Free);
+                        side_ends += 1;
+                    }
+                }
+            }
+            assert!(side_ends > 0);
+            if !mixed && dir == Direction::Down {
+                assert!(bends(&r) <= 48);
+            }
+            g.previous_layout = Some(PreviousLayout {
+                nodes: r
+                    .nodes
+                    .iter()
+                    .map(|p| PreviousNodePos {
+                        node_id: p.id,
+                        layer: p.layer,
+                        order: p.order,
+                        x: p.x,
+                        y: p.y,
+                    })
+                    .collect(),
+            });
+            assert_eq!(r, layout(&g, &opts).unwrap());
+            g.previous_layout = None;
+        }
+    }
+}

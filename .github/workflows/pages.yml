@@ -1,8 +1,6 @@
 name: Deploy Playground (GitHub Pages)
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -23,13 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.96.0
           targets: wasm32-unknown-unknown
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 8.15.3
 
       - uses: actions/setup-node@v4
         with:
@@ -37,7 +36,7 @@ jobs:
           cache: pnpm
 
       - name: Install binaryen (wasm-opt)
-        run: sudo apt-get update && sudo apt-get install -y binaryen
+        run: bash scripts/install-binaryen-linux.sh
 
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile

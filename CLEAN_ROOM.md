@@ -1,6 +1,6 @@
 # Clean-Room Engineering Policy
 
-`orthel` is a **100% clean-room, dual-licensed (MIT OR Apache-2.0)** orthogonal layered graph layout engine built from scratch in Rust.
+`orthel` is a **100% clean-room, MIT-licensed** orthogonal layered graph layout engine built from scratch in Rust.
 
 Its commercial and open-source trustworthiness depends on **zero legal, architectural, or source-level contamination** from Eclipse ELK, `elkjs`, or any EPL-2.0 / GPL / LGPL / AGPL derivative ports (including `openedges/elk-rs`, `elkrs`, and `merman_elk_layered`).
 
@@ -11,7 +11,7 @@ Every maintainer, contributor, and AI coding assistant working on this repositor
 ## 1. Core Mandate
 
 1. **No Porting or Translation**: `orthel` is **not** a port, rewrite-from-source, or translation of Eclipse ELK. Contributors must never read, decompile, copy, or translate source code from Eclipse ELK or any of its derivatives.
-2. **Permissive-Only Dependency Surface**: All Rust crates and TypeScript runtime dependencies in this repository must use permissive licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`). This is automatically enforced in CI via `deny.toml` (`cargo-deny`).
+2. **Permissive-Only Dependency Surface**: All Rust crates and TypeScript runtime dependencies in this repository must use permissive licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`). Rust dependencies are checked in CI via `deny.toml` (`cargo-deny`); review JS dependency changes separately.
 3. **Independent Data Model & Algorithms**: `orthel-core` implements its own independent graph representation, 5-stage layered pipeline, orthogonal channel router, and mental-map stability model derived solely from public academic literature and original engineering.
 
 ---
@@ -27,6 +27,7 @@ Every maintainer, contributor, and AI coding assistant working on this repositor
   - Brandes, U., & Köpf, B. (2001). *Fast and Simple Horizontal Coordinate Assignment*. Graph Drawing (GD 2001).
   - Barth, W., Jünger, M., & Mutzel, P. (2004). *Simple and Efficient Bilayer Cross Counting*. Journal of Graph Algorithms and Applications.
   - Sander, G. (2004). *Orthogonal Edge Routing for Layered Graphs*.
+  - Wallinger, Navarro & Kobourov (GD 2026), [*Minimum-Width Drawing of Trees with Sized Vertices*](https://arxiv.org/abs/2607.27445): problem definition and public results. Orthel independently evaluates bounded sibling swaps; no solver or paper implementation is used.
   - Published academic papers describing port-constrained layered drawing concepts (algorithmic concepts only — never their software implementations).
 - **Public Standards & Platform Specifications**:
   - WebAssembly Core Specification (W3C)
@@ -86,4 +87,4 @@ If any file, commit, or PR is suspected of containing code derived from a prohib
 By submitting a Pull Request to `orthel`, you certify that:
 1. Your contribution is your original work (or derived solely from Permitted Sources listed in Section 2).
 2. You have not copied, translated, or referenced source code from Eclipse ELK, `elkjs`, `elk-rs`, or any EPL/GPL-licensed layout engine to produce this contribution.
-3. You agree to license your contribution under the dual **MIT OR Apache-2.0** license of this project.
+3. You agree to license your contribution under the **MIT** license of this project.

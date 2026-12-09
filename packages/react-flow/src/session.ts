@@ -75,6 +75,7 @@ export class AsyncFlowLayoutSession {
   #lastSnapshot: PreviousLayout | undefined;
   #lastOutput: FlowLayoutOutput<FlowNodeLike, FlowEdgeLike> | undefined;
   #requestSeq = 0;
+  #epoch = 0;
   #latestAppliedSeq = 0;
 
   constructor(runner: AsyncLayoutRunner, defaultOptions: FlowLayoutOptions = {}) {
@@ -85,6 +86,7 @@ export class AsyncFlowLayoutSession {
   reset(): void {
     this.#lastSnapshot = undefined;
     this.#lastOutput = undefined;
+    this.#epoch++;
     this.#latestAppliedSeq = ++this.#requestSeq;
   }
 
@@ -92,6 +94,7 @@ export class AsyncFlowLayoutSession {
     this.#lastSnapshot = undefined;
     this.#lastOutput = undefined;
     this.#idRegistry.clear();
+    this.#epoch++;
     this.#latestAppliedSeq = ++this.#requestSeq;
   }
 
@@ -100,6 +103,7 @@ export class AsyncFlowLayoutSession {
     flowEdges: readonly E[],
     options: FlowLayoutOptions = {},
   ): Promise<FlowLayoutOutput<N, E>> {
+    const epoch = this.#epoch;
     const seq = ++this.#requestSeq;
     const merged: FlowLayoutOptions = { ...this.#defaultOptions, ...options };
     const translation = buildFlowGraph(
@@ -111,6 +115,11 @@ export class AsyncFlowLayoutSession {
     );
 
     const result = await this.#runner.layout(translation.graph, toOrthelOptions(merged));
+    if (epoch !== this.#epoch) {
+      const error = new Error("Layout discarded: the canvas session was reset.");
+      error.name = "AbortError";
+      throw error;
+    }
     if (seq < this.#latestAppliedSeq && this.#lastOutput) {
       return this.#lastOutput as FlowLayoutOutput<N, E>;
     }

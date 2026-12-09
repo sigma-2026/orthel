@@ -18,8 +18,8 @@ default = ["std"]
 std = []
 
 [dependencies]
-# Intentionally ZERO third-party dependencies for pure MIT/Apache-2.0
-# provenance and sub-100KB WASM binary size.
+# Intentionally ZERO third-party dependencies for pure MIT
+# provenance and compact WASM binary size.
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 export * from "./types.js";
-export { OrthelError, type OrthelErrorCode } from "./errors.js";
+export { OrthelError, type OrthelErrorCode, type OrthelErrorDetail } from "./errors.js";
 export * from "./protocol.js";
 export {
   easeOutCubic,

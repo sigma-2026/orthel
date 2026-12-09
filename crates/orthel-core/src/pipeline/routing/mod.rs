@@ -47,7 +47,35 @@ const fn ps_of(pt: Point, horizontal: bool) -> (f32, f32) {
     }
 }
 
-#[inline]
+/// Least-absolute-deviation isotonic fit (pool-adjacent-violators with lower medians):
+/// `out` is non-decreasing and maximizes the number of exact hits on `d`.
+fn isotonic_l1(d: &[f32], out: &mut [f32]) {
+    let mut blocks: Vec<(usize, usize, f32)> = Vec::with_capacity(d.len());
+    let mut tmp: Vec<f32> = Vec::new();
+    for k in 0..d.len() {
+        blocks.push((k, k + 1, d[k]));
+        while blocks.len() > 1 {
+            let n = blocks.len();
+            if blocks[n - 2].2 <= blocks[n - 1].2 {
+                break;
+            }
+            let (s, _, _) = blocks[n - 2];
+            let e = blocks[n - 1].1;
+            blocks.truncate(n - 2);
+            tmp.clear();
+            tmp.extend_from_slice(&d[s..e]);
+            crate::index::sort::sort_f32(&mut tmp);
+            blocks.push((s, e, tmp[(tmp.len() - 1) / 2]));
+        }
+    }
+    for &(s, e, v) in &blocks {
+        for o in &mut out[s..e] {
+            *o = v;
+        }
+    }
+}
+
+#[inline(never)]
 fn escape_back_port(
     anchor: Point,
     side: PortSide,
@@ -165,12 +193,8 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                         let p = &placed.ports[pid as usize];
                         Point::new(p.x, p.y)
                     } else {
-                        let a = &placed.nodes[owner_idx];
                         let b = &placed.nodes[other_idx];
-                        Point::new(
-                            (a.x + a.width * 0.5 + b.x + b.width * 0.5) * 0.5,
-                            (a.y + a.height * 0.5 + b.y + b.height * 0.5) * 0.5,
-                        )
+                        Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5)
                     }
                 } else {
                     let d = if is_target == rev_corridor {
@@ -197,6 +221,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                 .then_with(|| a.cmp(&b))
         });
         let mut face_groups: Vec<(usize, usize, f32, f32, f32)> = Vec::new();
+        let mut face_counts = vec![0_usize; placed.nodes.len() * 5];
         let mut portless_t = vec![0.5_f32; slot_cap];
         let mut i = 0;
         while i < active_slots.len() {
@@ -214,35 +239,25 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                 j += 1;
             }
             let count = j - i;
+            face_counts[key] = count;
             if span <= 1e-3 {
                 let total = count as f32;
                 for (slot, &s_id) in active_slots[i..j].iter().enumerate() {
                     portless_t[s_id] = ((slot as f32) + 1.0) / (total + 1.0);
                 }
             } else {
-                let desired_px = (ctx.options.edge_spacing * 1.1).max(12.0);
+                let desired_px = (ctx.options.edge_spacing * 0.5).max(6.0);
                 let min_gap = (0.84_f32 / (count as f32)).min(desired_px / span);
+                let t_hi = 0.92 - ((count - 1) as f32) * min_gap;
+                let mut d: Vec<f32> = Vec::with_capacity(count);
                 for (slot, &s_id) in active_slots[i..j].iter().enumerate() {
-                    let ideal = crate::geom::math::clamp_f32(
-                        (slot_coord[s_id] - origin) / span,
-                        0.08,
-                        0.92,
-                    );
-                    portless_t[s_id] = if slot == 0 {
-                        ideal
-                    } else {
-                        ideal.max(portless_t[active_slots[i + slot - 1]] + min_gap)
-                    };
+                    d.push((slot_coord[s_id] - origin) / span - (slot as f32) * min_gap);
                 }
-                if count > 1 && portless_t[active_slots[j - 1]] > 0.92 {
-                    portless_t[active_slots[j - 1]] = 0.92;
-                    for slot in (0..(count - 1)).rev() {
-                        let next = portless_t[active_slots[i + slot + 1]];
-                        let s_id = active_slots[i + slot];
-                        if portless_t[s_id] > next - min_gap {
-                            portless_t[s_id] = (next - min_gap).max(0.08);
-                        }
-                    }
+                let mut q = vec![0.0_f32; count];
+                isotonic_l1(&d, &mut q);
+                for (slot, &s_id) in active_slots[i..j].iter().enumerate() {
+                    portless_t[s_id] = crate::geom::math::clamp_f32(q[slot], 0.08, t_hi.max(0.08))
+                        + (slot as f32) * min_gap;
                 }
                 face_groups.push((i, j, origin, span, min_gap));
             }
@@ -326,13 +341,16 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                         }
                     };
                     let raw_t = (other_coord - origin) / span;
-                    if raw_t >= lo_t && raw_t <= hi_t {
-                        portless_t[s_id] = raw_t;
+                    let tol_t = (crate::geom::math::EPS / span).max(1e-5);
+                    if raw_t >= lo_t - tol_t && raw_t <= hi_t + tol_t {
+                        portless_t[s_id] = crate::geom::math::clamp_f32(raw_t, lo_t, hi_t);
                     } else {
                         let clamped_t = crate::geom::math::clamp_f32(raw_t, lo_t, hi_t);
                         let clamped_s = origin + clamped_t * span;
                         let diff = other_coord - clamped_s;
-                        if crate::geom::math::abs_f32(diff) < min_jog {
+                        if crate::geom::math::abs_f32(diff) >= crate::geom::math::EPS
+                            && crate::geom::math::abs_f32(diff) < min_jog
+                        {
                             if count == 1
                                 && crate::geom::math::abs_f32(origin + 0.5 * span - other_coord)
                                     >= min_jog
@@ -350,8 +368,10 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                                     hi_t,
                                 );
                             }
-                        } else if count == 1 {
+                        } else if count == 1 && crate::geom::math::abs_f32(diff) >= min_jog {
                             portless_t[s_id] = 0.5;
+                        } else {
+                            portless_t[s_id] = clamped_t;
                         }
                     }
                 }
@@ -596,13 +616,46 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                             let pitch = max_lbl + ctx.options.edge_spacing.max(8.0);
                             let lane_s = (a_s + b_s) * 0.5
                                 + ((grp_idx as f32) - 0.5 * ((grp_len - 1) as f32)) * pitch;
+                            let clamp_face_lane = |node_idx: usize,
+                                                   port_opt: Option<u32>,
+                                                   side: PortSide,
+                                                   fallback_s: f32|
+                             -> f32 {
+                                let side_key = node_idx * 5 + (side as usize);
+                                if port_opt.is_none() && face_counts[side_key] == grp_len {
+                                    let node = &placed.nodes[node_idx];
+                                    let (orig_s, span_s) = if horizontal {
+                                        (node.y, node.height)
+                                    } else {
+                                        (node.x, node.width)
+                                    };
+                                    if span_s > 1e-3 {
+                                        let min_g = (0.84_f32 / (grp_len as f32)).min(6.0 / span_s);
+                                        let lo_s =
+                                            orig_s + (0.08 + (grp_idx as f32) * min_g) * span_s;
+                                        let hi_s = orig_s
+                                            + (0.92 - ((grp_len - 1 - grp_idx) as f32) * min_g)
+                                                * span_s;
+                                        return crate::geom::math::clamp_f32(
+                                            lane_s,
+                                            lo_s,
+                                            hi_s.max(lo_s),
+                                        );
+                                    }
+                                }
+                                fallback_s
+                            };
+                            let lane_src_s =
+                                clamp_face_lane(src_idx, orig.source_port, start_side, a_s);
+                            let lane_tgt_s =
+                                clamp_face_lane(tgt_idx, orig.target_port, end_side, b_s);
                             let cand = [
-                                start_anchor,
-                                pt_ps(p_in, a_s, horizontal),
+                                pt_ps(a_p, lane_src_s, horizontal),
+                                pt_ps(p_in, lane_src_s, horizontal),
                                 pt_ps(p_in, lane_s, horizontal),
                                 pt_ps(p_out, lane_s, horizontal),
-                                pt_ps(p_out, b_s, horizontal),
-                                end_anchor,
+                                pt_ps(p_out, lane_tgt_s, horizontal),
+                                pt_ps(b_p, lane_tgt_s, horizontal),
                             ];
                             custom_pts = clear_to_vec(&cand, &placed.nodes, &spatial);
                         }
@@ -709,6 +762,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
             };
 
             orig_indices.push(we.original_index);
+            let edge_clearance = clearance + ((e_idx & 3) as f32) * 2.5;
             routes.push(geometry::finalize_edge_route(
                 orig.id,
                 we.reversed,
@@ -717,7 +771,7 @@ impl EdgeRouter for ChannelOrthogonalRouter {
                 &spatial,
                 src_idx,
                 tgt_idx,
-                clearance,
+                edge_clearance,
                 false,
             ));
         }

@@ -1,75 +1,53 @@
-<p align="center">
-  <img src="./assets/hero-banner.svg" alt="orthel — 洁净室、MIT/Apache-2.0、小于 100KB WASM 的正交分层布局引擎" width="100%" />
-</p>
+# orthel
 
-<p align="center">
-  <strong>100% Clean-Room &middot; MIT / Apache-2.0 &middot; &lt; 100KB WASM &middot; 零 EPL/GPL 法务阻力</strong>
-</p>
+[English](README.md) · [MIT 许可证](LICENSE) · **源码 Alpha：0.1.0-alpha.0**
 
-<p align="center">
-  <a href="./README.md">English</a> &middot;
-  <a href="./CLEAN_ROOM.md">Clean-Room 工程规范</a> &middot;
-  <a href="./docs/ARCHITECTURE.md">技术架构</a> &middot;
-  <a href="./docs/BENCHMARKS.md">基准测试方法论</a> &middot;
-  <a href="./docs/ROADMAP.md">路线图</a>
-</p>
+orthel 是面向持续编辑工作流的正交布局引擎。拖动节点时，线跟随实际测量的端口，无关边可以保留原对象；Agent 给平面工作流追加分支时，已有步骤可以留在原地。内核可直接用于 Rust，也可通过 WASM 在浏览器中运行。
 
-## 为什么我们没有移植 ELK？
+![一个工作流分成规划和执行两支，再汇合到输出](assets/hero-banner.svg)
 
-把 Java ELK 1:1 机械移植到 Rust，会得到一个 **5.4 MB 的 WASM 巨兽** 和传染性的 **EPL-2.0 / GPL-3.0+ 协议**。
+| 画布动作 | 接口 | 行为与边界 |
+|---|---|---|
+| 打开图、主动整理 | `OrthelEngine.layout` / `FlowLayoutSession` | 计算节点位置与路线；可用历史坐标引导下一次布局。 |
+| 拖动节点 | `FlowRoutingSession.route` | 保留未受影响的连线；端口完全遮挡时暂不画线，障碍移走后重试。 |
+| Agent 追加分支 | `createFlowStream` | 支持的平面 DAG 追加固定旧节点。成环、嵌套组或替换几何信息时回到宿主的完整布局。 |
 
-**`orthel`** 是一个 **100% 洁净室（Clean-Room）、MIT / Apache-2.0 双许可、未压缩小于 100 KB 的 Rust/WASM 正交分层布局内核** —— 专为现代 Web 画布（React Flow、Vue Flow、AI Agent 工作流编排、低代码画布）与商业 Rust 原生应用打造。
+## 从源码运行
 
-<p align="center">
-  <img src="./assets/bundle-comparison.svg" alt="Web 端未压缩包体对比" width="100%" />
-</p>
+准备 Node 22、pnpm 8.15.3、rustup，以及能运行 `wasm-opt --version` 的 Binaryen **134**。仓库固定 Rust 工具链；WASM 和 JS 由源码生成。
 
-## 选型对照：什么时候该用 `orthel`，什么时候不该用？
-
-我们坦诚明确适用边界：
-
-- **请直接使用 `@openedges/elk-layout`**：如果你在 **Node.js 服务端跑批（NAPI）**、需要 Eclipse ELK 的全部 12+ 种算法，或必须与 Java ELK 保持 100% 像素零漂移对齐。
-- **请选择 `orthel`**：如果你在做 **浏览器端交互画布**、无法接受 5.4 MB WASM 拖垮首屏冷启动、需要 **纯 MIT / Apache-2.0 协议**避开法务审查，或需要面向 **React Flow / AI 流式工作流** 的低抖动增量稳定布局（Mental-Map Preservation）。
-
-| 对比维度 | `dagre` | `elkjs` | `@openedges/elk-layout` (WASM) | `orthel` |
-|---|---|---|---|---|
-| **核心定位** | 极简纯 JS DAG | Java ELK 的 GWT 转译 | Java ELK 1:1 全量 Rust 移植 | 浏览器优先的现代正交分层内核 |
-| **未压缩体积** | ~40–60 KB | ~1.4 MB | 5.4 MB | **< 100 KB**（gzip < 40 KB） |
-| **开源协议** | MIT | EPL-2.0 | EPL-2.0 / 条件 GPL-3.0+ | **Clean-Room MIT / Apache-2.0** |
-| **固定端口 + 90° 正交布线** | 不支持 / 极弱 | 强 | 强（1:1 复刻） | **核心一等公民（原生内置）** |
-| **Web 首屏冷启动** | 极快 | 慢（GWT 初始化） | 慢（5.4 MB 下载 + 编译） | **毫秒级实例化** |
-| **增量稳定性（Mental Map）** | 无 | 无 | 无（受限于 1:1 兼容） | **原生内置低抖动更新** |
-| **最适场景** | 极简流程图 | 历史遗留前端 | Node.js 服务端 NAPI / 严格 ELK 迁移 | **React Flow / AI 工作流 / Web 与商业 Rust** |
-
-## 核心设计特点
-
-1. **小于 100 KB 的 Web-First 体量**：聚焦 80% 开发者真正需要的分层布局 + 固定端口 + 90° 正交通道布线 + 轻量分组；彻底抛弃 `serde_json`、`wasm-bindgen` 胶水与 Java 反射元数据，通过扁平小端序 `OTHL` v1 `TypedArray` 二进制协议跨界传输。
-2. **全端通用**：默认 WASM 产物不强依赖 `simd128` 与 Reference Types，开箱即用兼容主流浏览器、Web Workers、企业内网 WebView、Cloudflare Workers（免费版 3 MB 限制内游刃有余）、Deno、Bun 与 Node.js。
-3. **心智地图增量稳定性（Mental-Map Preservation）**：在用户拖拽节点或 AI Agent 流式生成新节点时，通过 `previousLayout` 锚定历史相对序，显著降低全图重排抖动。
-4. **零依赖纯 Rust 内核**：`orthel-core` 启用 `#![forbid(unsafe_code)]`，支持 `no_std + alloc` 且**零第三方 crate 依赖**，可被 Typst、Dioxus、egui、Tauri 商业软件安全静态链接。
-
-## 本地构建与验证
-
-```bash
-# 运行 Rust 单元测试与几何不变量集成测试
-cargo test --workspace
-
-# 验证 orthel-core 与 orthel-abi 的 no_std 兼容性
-cargo check -p orthel-core --no-default-features
-cargo check -p orthel-abi --no-default-features
-
-# 构建 WASM 并自动执行 <100KB 未压缩 / <40KB gzip 体积门禁
-bash scripts/build-wasm.sh
-
-# 运行许可证合规门禁（禁止任何 EPL/GPL/AGPL 依赖）
-cargo deny check licenses
-
-# 运行 TypeScript 二进制协议测试
-node --test packages/orthel/test/*.test.mjs
+```sh
+git clone https://github.com/sigma-2026/orthel.git
+cd orthel
+pnpm install --frozen-lockfile
+pnpm build
+pnpm build:site
+python3 -m http.server 4173 --directory dist-site
 ```
 
-## 洁净室原则与开源许可
+打开 <http://localhost:4173>。接入自己的项目，请看[本地打包与安装](docs/RELEASE.md)或 [React Flow 端口和追加分支示例](packages/react-flow/README.md)。SDK 和适配器可从本地包直接安装，无需等待 npm 发布。
 
-本项目严格遵循 [`CLEAN_ROOM.md`](./CLEAN_ROOM.md) 洁净室工程政策：严禁参考、复制、翻译 Eclipse ELK、`elkjs`、`openedges/elk-rs` 或任何 EPL/GPL 许可的布局引擎源码（包括 AI 辅助编程场景下的提示词污染防控）。
+## 实测结果
 
-本项目采用 **MIT** 或 **Apache-2.0** 双重开源许可，用户可任选其一使用。
+| 场景 | 结果 | 如何解读 |
+|---|---:|---|
+| 默认 WASM | 151.15 KiB raw / 67.74 KiB gzip | 预算 160 / 70 KiB；SIMD 是可选的独立构建。 |
+| 局部拖动布线 | P95 3.4 ms | 桌面 Chromium、React Flow 13、1,024 节点和 1,984 条边，38 次更新；每次中位复用 1,980 条边。不含整帧呈现。 |
+| 默认 DAG 折点 | 96 张减少，22 张持平 | 相比上一轮布局，118 张合成图的总折点减少 4.0%，交叉、占宽、线长逐图均无回退。 |
+| 允许自由接线 | 总折点减少 13.9% | 只适合没有固定接线面的节点。改善完整布局的图面质量会增加计算时间。 |
+
+![相同缩放下的真实布局对照，红色线是少拐弯的边](docs/bends-default-before-after.svg)
+
+[折点实测与复测方法](docs/DAG-BENDS-2026-12-09.zh-CN.md) · [普通 DAG 与真实画布拖动](docs/DAG-AND-EDITING-2026-12-09.zh-CN.md) · [独立验证仓库](https://github.com/sigma-2026/orthel-bench)
+
+普通 DAG 的精修路径针对每个连通分量不超过 160 个真实节点、240 条边；大图和带约束的图仍可走基础布局。当前是适合团队灰度的 Alpha，尚无真实客户长会话或全浏览器性能承诺。[灰度与回退建议](docs/RELEASE.md#production-trial)。
+
+## 文档入口
+
+| 想做什么 | 去哪里 |
+|---|---|
+| 理解 Rust 内核、WASM 与二进制协议 | [架构](docs/ARCHITECTURE.md) · [SDK](packages/orthel/README.md) |
+| 接入编辑器、Worker，或迁移已有图 | [React Flow 迁移](docs/MIGRATION_REACT_FLOW.md) · [ELK JSON 兼容子集](packages/elk-compat/README.md) |
+| 参与开发或报告问题 | [贡献指南](CONTRIBUTING.md) · [洁净室规则](CLEAN_ROOM.md) · [安全报告](SECURITY.md) |
+
+Rust 核心和 ABI 无第三方 crate 依赖，支持 `no_std + alloc`。本项目代码采用 [MIT 许可证](LICENSE)。

@@ -1,155 +1,65 @@
-<p align="center">
-  <img src="./assets/hero-banner.svg" alt="orthel — Clean-Room Sub-50KB Gzip Orthogonal Layered Layout Engine" width="100%" />
-</p>
+# orthel
 
-<p align="center">
-  <strong>100% Clean-Room &middot; MIT / Apache-2.0 &middot; Sub-50KB Gzip WASM &middot; Zero EPL/GPL Legal Friction</strong>
-</p>
+[简体中文](README.zh-CN.md) · [MIT](LICENSE) · **Source alpha: 0.1.0-alpha.0**
 
-<p align="center">
-  <a href="./README.zh-CN.md">简体中文</a> &middot;
-  <a href="./docs/MIGRATION_REACT_FLOW.md">React Flow 5-Min Migration</a> &middot;
-  <a href="./CLEAN_ROOM.md">Clean-Room Policy</a> &middot;
-  <a href="./docs/ARCHITECTURE.md">Architecture</a> &middot;
-  <a href="./docs/BENCHMARKS.md">Benchmarks</a> &middot;
-  <a href="./docs/ROADMAP.md">Roadmap</a>
-</p>
+Orthogonal graph layout for workflow editors. Drag a node and routes stay attached to its measured handles. Append a branch to a flat workflow and existing steps keep their positions. Use the Rust core natively, or run it in a browser through a small WebAssembly module.
 
-## Why we didn't port ELK.
+![A workflow splitting into a planner and a tool runner, then rejoining](assets/hero-banner.svg)
 
-Porting Java ELK to Rust gives you a **5.4 MB WASM blob** and an **EPL-2.0 license**.
+| What the user does | API | What changes |
+|---|---|---|
+| Opens a graph or requests a new layout | `OrthelEngine.layout` / `FlowLayoutSession` | Places nodes and routes edges; previous positions can guide a new layout. |
+| Drags a node on a React Flow canvas | `FlowRoutingSession.route` | Keeps positions and unaffected edge objects. A blocked handle can temporarily have no route. |
+| Streams a new flat DAG branch | `createFlowStream` | Pins existing nodes on supported appends. Cycles, nested changes and geometry replacements use the host's full layout. |
 
-**`orthel`** is a **clean-room, MIT/Apache-2.0 licensed, sub-50KB gzip orthogonal layered layout engine in Rust/WASM** — built for modern web canvases (React Flow, AI Agent workflows, diagrams) and permissive Rust native apps.
+## Run the playground from source
 
-<p align="center">
-  <img src="./assets/bundle-comparison.svg" alt="Uncompressed Web Bundle Size Comparison" width="100%" />
-</p>
+Use Node 22, pnpm 8.15.3, Rust via rustup (the repository pins the toolchain), and Binaryen **134** (`wasm-opt --version`). On Linux CI we install the [checksum-verified Binaryen build](scripts/install-binaryen-linux.sh). The source checkout does not contain generated WASM.
 
-## When to use `orthel` (and when NOT to)
-
-We believe in honest engineering trade-offs:
-
-- **Use [`@openedges/elk-layout`](https://github.com/openedges/elk-rs)** if you run batch layouts on **Node.js servers (NAPI)**, need all 12+ legacy Eclipse ELK algorithms (Stress, Force, SPOrE, MrTree, Radial), or require **100% pixel-identical parity** with Java ELK 0.12.x. It is an impressive 1:1 port.
-- **Use `orthel`** if you build **browser apps** that cannot afford a 5.4 MB WASM cold-start penalty, need a **clean MIT / Apache-2.0 license** with zero EPL/GPL legal friction, or want **low-churn incremental updates (Mental-Map Preservation)** for React Flow and streaming AI workflow canvases.
-
-| Dimension | `dagre` | `elkjs` | `@openedges/elk-layout` (WASM) | `orthel` |
-|---|---|---|---|---|
-| **Architecture** | Minimal JS DAG | Java ELK via GWT | 1:1 Rust port of Java ELK | Clean-room Rust/WASM orthogonal kernel |
-| **WASM / JS Footprint** | ~40–60 KB | ~1.4 MB | 5.4 MB | **~106 KB raw / ~47 KB gzip** (budget: <= 120 KB / 50 KB) |
-| **License** | MIT | EPL-2.0 | EPL-2.0 / GPL-3.0+ | **MIT OR Apache-2.0** |
-| **Fixed Ports + 90° Routing** | No / weak | Strong | Strong (1:1 port) | **First-class core primitive** |
-| **Web Cold-Start TTI** | Very fast | Slow (GWT init) | Slow (5.4 MB fetch + compile) | **Instant (ms instantiation)** |
-| **Mental-Map Stability** | None | None | None (1:1 parity lock) | **Built-in low-churn updates** |
-| **Best For** | Simple trees | Legacy web apps | Node.js NAPI / strict ELK parity | **React Flow / AI workflows / Web & Rust** |
-
-## Key Capabilities
-
-- **Compact Web-First Footprint (<= 50 KB gzip)**: Focuses on the core workload — layered layout, fixed ports, orthogonal channel routing, and lightweight groups. Zero `serde_json`, zero Java reflection metadata, zero `wasm-bindgen` glue bloat; communicates via a flat little-endian `OTHL` v1 `TypedArray` ABI.
-- **Broad Runtime Compatibility**: Default WASM artifact uses standard WebAssembly (`bulk-memory`, no mandatory `simd128` or Reference Types), running smoothly in Browsers, Web Workers, mobile WebViews, Cloudflare Workers, Deno, Bun, and Node.js.
-- **Mental-Map Preservation**: Pass `previousLayout` (or use `FlowLayoutSession` in `@orthel/react-flow`) to stabilize relative layer ordering and minimize jarring node jumps when users drag nodes or AI Agents stream new steps onto a canvas.
-- **Zero-Dependency Pure Rust Core**: `orthel-core` is `#![forbid(unsafe_code)]`, `no_std` + `alloc` compatible, and has **zero third-party crate dependencies**, making it ideal for Typst plugins, Dioxus, egui, and commercial Tauri apps.
-
-## Quick Start
-
-### 1. Browser / TypeScript (`orthel`)
-
-```ts
-import { initOrthel, toPreviousLayout } from "orthel";
-
-const engine = await initOrthel(fetch("/orthel.wasm"));
-
-const result = engine.layout(
-  {
-    nodes: [
-      { id: 0, width: 160, height: 56 },
-      { id: 1, width: 180, height: 56 },
-      { id: 2, width: 160, height: 56 },
-    ],
-    ports: [
-      { id: 0, nodeIndex: 0, side: "east", order: 0 },
-      { id: 1, nodeIndex: 1, side: "west", order: 0 },
-      { id: 2, nodeIndex: 1, side: "east", order: 0 },
-      { id: 3, nodeIndex: 2, side: "west", order: 0 },
-    ],
-    edges: [
-      { id: 0, sourceNode: 0, sourcePort: 0, targetNode: 1, targetPort: 1 },
-      { id: 1, sourceNode: 1, sourcePort: 2, targetNode: 2, targetPort: 3 },
-    ],
-  },
-  { direction: "right", stabilityWeight: 0.65 },
-);
-
-// Feed snapshot into the next incremental edit for Mental-Map stability:
-const previousLayout = toPreviousLayout(result);
+```sh
+git clone https://github.com/sigma-2026/orthel.git
+cd orthel
+pnpm install --frozen-lockfile
+pnpm build
+pnpm build:site
+python3 -m http.server 4173 --directory dist-site
 ```
 
-### 2. React Flow with Automatic Mental-Map Tracking (`@orthel/react-flow`)
+Open <http://localhost:4173>. To use the SDK in another project before a registry release, [build and install the local packages](docs/RELEASE.md). For example, after installing the SDK in Node:
 
-```ts
+```js
 import { initOrthel } from "orthel";
-import { FlowLayoutSession } from "@orthel/react-flow";
 
-const engine = await initOrthel(fetch("/orthel.wasm"));
-const session = new FlowLayoutSession(engine);
-
-// Call on every node/edge update — session tracks previous positions automatically
-const { nodes, edges } = session.layout(flowNodes, flowEdges, {
-  direction: "right",
-  stabilityWeight: 0.7,
+const engine = await initOrthel();
+const { nodes, edges } = engine.layout({
+  nodes: [{ id: 0, width: 100, height: 40 }, { id: 1, width: 100, height: 40 }],
+  edges: [{ id: 0, sourceNode: 0, targetNode: 1 }],
 });
+console.log(nodes.length, edges[0].points); // 2 nodes and the routed polyline
 ```
 
-### 3. Migrating from `elkjs` (`@orthel/elk-compat`)
+## Measurements and limits
 
-```ts
-import { initOrthel } from "orthel";
-import { layoutElkCompat } from "@orthel/elk-compat";
+| Evidence | Result | Scope |
+|---|---:|---|
+| Baseline WASM | 151.15 KiB raw / 67.74 KiB gzip | Budget: 160 / 70 KiB; optional SIMD is a separate export. |
+| Local drag routing | 3.4 ms P95 | Desktop Chromium, React Flow 13, 1,024 fixed nodes / 1,984 edges, 38 updates. Median 1,980 edge objects reused. This measures routing, not frame presentation. |
+| Default bends | 96 of 118 graphs improved; 22 tied | Versus the preceding layout on synthetic DAGs. Total bends −4.0%; no graph gained crossings, node span or total line length. |
+| Free attachment faces | Total bends −13.9% | Use only when the node has no required handle face. Full layout can take longer. |
 
-const engine = await initOrthel(fetch("/orthel.wasm"));
-const laidOut = layoutElkCompat(engine, elkJsonGraph);
-```
+![Actual same-scale before and after layout; red routes have fewer bends](docs/bends-default-before-after.svg)
 
-### 4. Pure Rust (`orthel-core`)
+[Measurements and methodology](docs/BENCHMARKS.md) · [DAG bend report](docs/DAG-BENDS-2026-12-09.zh-CN.md) · [Independent verification](https://github.com/sigma-2026/orthel-bench)
 
-```rust
-use orthel_core::{layout, Edge, Graph, LayoutOptions, Node};
+The quality refinement applies to ordinary DAG components up to 160 real nodes / 240 edges. Larger or constrained graphs still lay out. The measured editing paths do not establish a latency bound for every device. Keep the previous drawing available when trialing the alpha; see the [rollout guide](docs/RELEASE.md#production-trial).
 
-let graph = Graph {
-    nodes: vec![Node::new(0, 120.0, 48.0), Node::new(1, 140.0, 48.0)],
-    ports: vec![],
-    edges: vec![Edge::new(0, 0, 1)],
-    groups: vec![],
-    previous_layout: None,
-};
+## Choose an entry point
 
-let result = layout(&graph, &LayoutOptions::default()).unwrap();
-```
+| Need | Start here |
+|---|---|
+| Rust or browser SDK architecture, binary protocol | [Architecture](docs/ARCHITECTURE.md) · [SDK](packages/orthel/README.md) |
+| React Flow handles, drag sessions, Worker or Agent appends | [Adapter examples](packages/react-flow/README.md) · [Migration guide](docs/MIGRATION_REACT_FLOW.md) |
+| Existing ELK-shaped JSON inputs | [Optional compatibility adapter](packages/elk-compat/README.md); supports a documented subset, without pixel-parity guarantees. |
+| Contribute or report an issue | [Contributing](CONTRIBUTING.md) · [Clean-room policy](CLEAN_ROOM.md) · [Security](SECURITY.md) |
 
-## Workspace Structure
-
-```text
-orthel/
-├── CLEAN_ROOM.md             # Strict clean-room engineering & AI-contributor policy
-├── deny.toml                 # cargo-deny hard gate (MIT/Apache-2.0/BSD only; bans EPL/GPL)
-├── crates/
-│   ├── orthel-core/          # Pure Rust, zero-dep, no_std 5-stage orthogonal engine
-│   ├── orthel-abi/           # Zero-JSON OTHL v1 flat TypedArray binary codec
-│   └── orthel-wasm/          # Minimal cdylib WASM wrapper (<= 50 KB gzip budget)
-├── packages/
-│   ├── orthel/               # Core TypeScript SDK + binary DataView codec
-│   ├── elk-compat/           # Thin opt-in ELK JSON adapter (TS-only, warns on ignored keys)
-│   └── react-flow/           # React Flow adapter with Mental-Map session tracking
-├── benchmarks/               # WASM size gate, Cold-Start TTI, and Layout Churn suite
-├── scripts/build-wasm.sh     # Reproducible wasm32 build + wasm-opt -Oz + size check
-└── docs/                     # Architecture, Benchmarks, and Roadmap
-```
-
-## Clean-Room & License Guarantee
-
-`orthel` is built **100% clean-room** from published academic graph-drawing literature and original engineering. It contains zero code, option registries, or test fixtures derived from Eclipse ELK, `elkjs`, or any EPL/GPL port. See [`CLEAN_ROOM.md`](./CLEAN_ROOM.md) for our binding contributor and AI-assistant rules.
-
-Dual-licensed under either of:
-- [MIT License](./LICENSE-MIT)
-- [Apache License, Version 2.0](./LICENSE-APACHE)
-
-at your option.
+The Rust core and ABI have no third-party crate dependencies and support `no_std + alloc`. Project code is distributed under the [MIT License](LICENSE).

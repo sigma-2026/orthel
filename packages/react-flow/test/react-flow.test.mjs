@@ -244,5 +244,31 @@ test(
     });
     assert.equal(noHandles.nodes[0].sourcePosition, undefined);
     assert.ok(noHandles.nodes[0].position.x > noHandles.nodes[1].position.x);
+
+    // Zero-config createReactFlowLayout(options) without explicit WASM source
+    const zeroConfig = await createReactFlowLayout({ direction: "LR" });
+    const zeroOut = zeroConfig.layout(nodes, edges);
+    assert.ok(zeroOut.nodes[0].position.x < zeroOut.nodes[1].position.x);
+
+    // Container-to-container edge routes from source container exit leaf to target container entry leaf
+    const { buildFlowGraph, StableIdRegistry } = await import("@orthel/react-flow");
+    const tr = buildFlowGraph(
+      [
+        { id: "g1", position: { x: 0, y: 0 } },
+        { id: "n1", parentId: "g1", position: { x: 0, y: 0 }, width: 80, height: 40 },
+        { id: "n2", parentId: "g1", position: { x: 0, y: 0 }, width: 80, height: 40 },
+        { id: "g2", position: { x: 0, y: 0 } },
+        { id: "n3", parentId: "g2", position: { x: 0, y: 0 }, width: 80, height: 40 },
+        { id: "n4", parentId: "g2", position: { x: 0, y: 0 }, width: 80, height: 40 },
+      ],
+      [
+        { id: "e-in-1", source: "n1", target: "n2" },
+        { id: "e-in-2", source: "n3", target: "n4" },
+        { id: "e-cross", source: "g1", target: "g2" },
+      ],
+      new StableIdRegistry(),
+    );
+    assert.equal(tr.graph.edges[2].sourceNode, 1); // n2 (exit leaf of g1)
+    assert.equal(tr.graph.edges[2].targetNode, 2); // n3 (entry leaf of g2)
   },
 );

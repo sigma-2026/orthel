@@ -18,7 +18,9 @@ pub mod cycle_break;
 pub mod ir;
 pub mod layering;
 pub mod placement;
+pub(crate) mod quality;
 pub mod routing;
+mod straighten;
 pub mod traits;
 
 use crate::error::OrthelError;

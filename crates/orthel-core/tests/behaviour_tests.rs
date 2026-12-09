@@ -552,8 +552,7 @@ fn coordinate_damping_pulls_secondary_positions_toward_the_snapshot_monotonicall
     );
     assert!(
         md_high.abs() < 1e-2,
-        "weight=1.0 must reproduce the snapshot exactly, leaving zero displacement (got {})",
-        md_high
+        "weight=1.0 must reproduce the snapshot exactly, leaving zero displacement (got {md_high})"
     );
 }
 

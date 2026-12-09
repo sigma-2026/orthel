@@ -42,14 +42,7 @@ pub use pipeline::{DefaultPipeline, LayoutPipeline};
 /// endpoints, or layout options are invalid.
 pub fn layout(graph: &Graph, options: &LayoutOptions) -> Result<LayoutResult, OrthelError> {
     match options.algorithm {
-        LayoutAlgorithm::Layered => DefaultPipeline::standard()
-            .with_layer_assigner(pipeline::layering::StrategyLayerer(
-                options.layering_strategy,
-            ))
-            .with_coordinate_assigner(pipeline::placement::StrategyPlacer(
-                options.placement_strategy,
-            ))
-            .run(graph, options),
+        LayoutAlgorithm::Layered => pipeline::quality::layout_layered(graph, options),
         LayoutAlgorithm::Tree => pipeline::alt_algos::layout_tree(graph, options),
         LayoutAlgorithm::Force => pipeline::alt_algos::layout_force(graph, options),
     }

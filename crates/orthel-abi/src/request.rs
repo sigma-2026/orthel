@@ -550,13 +550,13 @@ mod tests {
 
         assert!(decoded_graph.groups.is_empty());
         assert!(decoded_graph.previous_layout.is_none());
-        assert_eq!(decoded_graph.edges[0].label_width, 0.0);
+        assert!(decoded_graph.edges[0].label_width.abs() < 1e-6);
         assert_eq!(
             decoded_graph.edges[0].label_placement,
             LabelPlacement::Center
         );
-        assert_eq!(decoded_options.group_padding_top, 0.0);
-        assert_eq!(decoded_options.aspect_ratio, 0.0);
+        assert!(decoded_options.group_padding_top.abs() < 1e-6);
+        assert!(decoded_options.aspect_ratio.abs() < 1e-6);
         assert!(!decoded_options.preserve_model_order);
     }
 

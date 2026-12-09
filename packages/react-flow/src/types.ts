@@ -19,7 +19,14 @@ export type FlowDirection = Direction | "LR" | "TB" | "RL" | "BT";
 export type FlowHandlePosition = "left" | "right" | "top" | "bottom";
 
 export interface FlowHandleLike {
-  id: string;
+  id?: string | null;
+  /** Native React Flow handle geometry, when supplied on a node (e.g. SSR). */
+  type?: "source" | "target";
+  position?: FlowHandlePosition;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
   side?: PortSide;
   order?: number;
   offsetX?: number;
@@ -31,9 +38,10 @@ export interface FlowNodeLike {
   position: { x: number; y: number };
   width?: number | null;
   height?: number | null;
-  style?: Record<string, unknown>;
+  style?: object;
   measured?: { width?: number; height?: number };
   parentId?: string;
+  origin?: readonly [number, number];
   sourcePosition?: FlowHandlePosition | string;
   targetPosition?: FlowHandlePosition | string;
   /** Optional explicit handles mapped directly to `OrthelPort`s. */
@@ -62,6 +70,8 @@ export interface FlowLayoutOptions extends Omit<OrthelOptions, "direction"> {
   direction?: FlowDirection;
   /** Fallback node width when neither `measured.width` nor `width` is set. Default: 180. */
   defaultNodeWidth?: number;
+  /** React Flow canvas default origin, overridden by node.origin. */
+  nodeOrigin?: readonly [number, number];
   /** Fallback node height when neither `measured.height` nor `height` is set. Default: 64. */
   defaultNodeHeight?: number;
   /** Corner radius used when generating `edge.data.orthelPath`. Default: 8. */

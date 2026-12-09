@@ -125,21 +125,9 @@ impl ChannelAssignment {
                         }
                     }
 
-                    sort_by(&mut up_buses, |a, b| {
-                        crate::geom::math::cmp_f32(a.lo, b.lo)
-                            .then_with(|| crate::geom::math::cmp_f32(a.hi, b.hi))
-                            .then_with(|| a.key_id.cmp(&b.key_id))
-                    });
-                    sort_by(&mut down_buses, |a, b| {
-                        crate::geom::math::cmp_f32(a.lo, b.lo)
-                            .then_with(|| crate::geom::math::cmp_f32(a.hi, b.hi))
-                            .then_with(|| a.key_id.cmp(&b.key_id))
-                    });
-                    sort_by(&mut bi_buses, |a, b| {
-                        crate::geom::math::cmp_f32(a.lo, b.lo)
-                            .then_with(|| crate::geom::math::cmp_f32(a.hi, b.hi))
-                            .then_with(|| a.key_id.cmp(&b.key_id))
-                    });
+                    sort_buses(&mut up_buses);
+                    sort_buses(&mut down_buses);
+                    sort_buses(&mut bi_buses);
 
                     assigned_bus.clear();
                     let (up_tracks, up_min, up_max) =
@@ -239,6 +227,15 @@ impl ChannelAssignment {
     }
 }
 
+#[inline(never)]
+fn sort_buses(buses: &mut [BusGroup]) {
+    sort_by(buses, |a, b| {
+        crate::geom::math::cmp_f32(a.lo, b.lo)
+            .then_with(|| crate::geom::math::cmp_f32(a.hi, b.hi))
+            .then_with(|| a.key_id.cmp(&b.key_id))
+    });
+}
+
 /// Group co-sourced (fan-out) and co-targeted (fan-in) hops in a channel into
 /// shared vertical buses — including bidirectional fan-outs/fan-ins that branch
 /// both upward and downward from the same port.
@@ -255,106 +252,58 @@ fn build_shared_buses(
     buses.clear();
     members.clear();
 
-    // Pass 1: merge co-sourced fan-out bundles (2+ hops sharing the exact same `src_s`).
-    for i in 0..n {
-        if used[i] {
-            continue;
-        }
-        let s0 = items[i].src_s;
-        let mut cnt = 1_usize;
-        for j in (i + 1)..n {
-            if !used[j] && abs_f32(items[j].src_s - s0) < EPS {
-                cnt += 1;
+    // Pass 0: merge co-sourced fan-out bundles (`src_s`), Pass 1: merge co-targeted fan-in (`tgt_s`).
+    for pass in 0..2 {
+        let key_of = |r: &ChannelRequest| if pass == 0 { r.src_s } else { r.tgt_s };
+        for i in 0..n {
+            if used[i] {
+                continue;
             }
-        }
-        if cnt < 2 {
-            continue;
-        }
-        let start = members.len();
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        let mut has_up = false;
-        let mut has_down = false;
-        for j in i..n {
-            if !used[j] && abs_f32(items[j].src_s - s0) < EPS {
-                used[j] = true;
-                let r = items[j];
-                members.push(r.hop_id);
-                lo = lo.min(r.src_s).min(r.tgt_s);
-                hi = hi.max(r.src_s).max(r.tgt_s);
-                if r.dir == 1 {
-                    has_up = true;
-                } else {
-                    has_down = true;
+            let k0 = key_of(&items[i]);
+            let mut cnt = 1_usize;
+            for j in (i + 1)..n {
+                if !used[j] && abs_f32(key_of(&items[j]) - k0) < EPS {
+                    cnt += 1;
                 }
             }
-        }
-        let dir = if has_up && has_down {
-            3
-        } else if has_up {
-            1
-        } else {
-            2
-        };
-        buses.push(BusGroup {
-            mem_start: start,
-            mem_len: members.len() - start,
-            lo,
-            hi,
-            dir,
-            key_id: items[i].hop_id,
-        });
-    }
-
-    // Pass 2: merge remaining co-targeted fan-in bundles (2+ hops sharing the same `tgt_s`).
-    for i in 0..n {
-        if used[i] {
-            continue;
-        }
-        let t0 = items[i].tgt_s;
-        let mut cnt = 1_usize;
-        for j in (i + 1)..n {
-            if !used[j] && abs_f32(items[j].tgt_s - t0) < EPS {
-                cnt += 1;
+            if cnt < 2 {
+                continue;
             }
-        }
-        if cnt < 2 {
-            continue;
-        }
-        let start = members.len();
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        let mut has_up = false;
-        let mut has_down = false;
-        for j in i..n {
-            if !used[j] && abs_f32(items[j].tgt_s - t0) < EPS {
-                used[j] = true;
-                let r = items[j];
-                members.push(r.hop_id);
-                lo = lo.min(r.src_s).min(r.tgt_s);
-                hi = hi.max(r.src_s).max(r.tgt_s);
-                if r.dir == 1 {
-                    has_up = true;
-                } else {
-                    has_down = true;
+            let start = members.len();
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            let mut has_up = false;
+            let mut has_down = false;
+            for j in i..n {
+                if !used[j] && abs_f32(key_of(&items[j]) - k0) < EPS {
+                    used[j] = true;
+                    let r = items[j];
+                    members.push(r.hop_id);
+                    lo = lo.min(r.src_s).min(r.tgt_s);
+                    hi = hi.max(r.src_s).max(r.tgt_s);
+                    if r.dir == 1 {
+                        has_up = true;
+                    } else {
+                        has_down = true;
+                    }
                 }
             }
+            let dir = if has_up && has_down {
+                3
+            } else if has_up {
+                1
+            } else {
+                2
+            };
+            buses.push(BusGroup {
+                mem_start: start,
+                mem_len: members.len() - start,
+                lo,
+                hi,
+                dir,
+                key_id: items[i].hop_id,
+            });
         }
-        let dir = if has_up && has_down {
-            3
-        } else if has_up {
-            1
-        } else {
-            2
-        };
-        buses.push(BusGroup {
-            mem_start: start,
-            mem_len: members.len() - start,
-            lo,
-            hi,
-            dir,
-            key_id: items[i].hop_id,
-        });
     }
 
     // Pass 3: remaining singleton hops.

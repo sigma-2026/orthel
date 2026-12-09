@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0-alpha.0",
   "description": "Bundle size, Cold-Start TTI, and Mental-Map Layout Churn benchmark suite for orthel.",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "check:size": "node scripts/check-wasm-size.mjs"

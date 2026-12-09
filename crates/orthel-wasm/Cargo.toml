@@ -1,8 +1,9 @@
 [package]
 name = "orthel-wasm"
-description = "Sub-100KB WebAssembly runtime wrapper for orthel using raw linear-memory TypedArray ABI (zero serde_json, zero wasm-bindgen bloat)."
+description = "Compact WebAssembly runtime wrapper for orthel using raw linear-memory TypedArray ABI (zero serde_json, zero wasm-bindgen bloat)."
 version.workspace = true
 edition.workspace = true
+publish = false
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true

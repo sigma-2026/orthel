@@ -575,7 +575,7 @@ export const INTEGRATION_SNIPPETS = {
   "react-flow": `import orthelWasmUrl from "orthel/wasm?url";
 import { createReactFlowLayout, getOrthelEdgePath } from "@orthel/react-flow";
 
-// 1. One-line init (38 KB gzip WASM + automatic Mental-Map)
+// 1. One-line init (compact WASM + automatic Mental-Map)
 const orthel = await createReactFlowLayout(fetch(orthelWasmUrl), {
   direction: "LR",          // "LR"|"TB"|"RL"|"BT" or "right"|"down"|"left"|"up"
   stabilityWeight: 0.85,    // Low-churn incremental updates

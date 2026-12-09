@@ -256,3 +256,102 @@ test("routeReactFlowEdges reroutes React Flow edges around obstacles without mov
   assert.ok(info.points.length >= 4);
   assert.ok(info.path.startsWith("M "));
 });
+
+test("initOrthel() zero-config resolves bundled orthel.wasm automatically", async () => {
+  const engine = await initOrthel();
+  const res = engine.layout({
+    nodes: [
+      { id: 0, width: 100, height: 40 },
+      { id: 1, width: 100, height: 40 },
+    ],
+    edges: [{ id: 0, sourceNode: 0, targetNode: 1 }],
+  });
+  assert.equal(res.nodes.length, 2);
+  assert.ok(res.nodes[0].x < res.nodes[1].x);
+});
+
+test("OrthelEngine surfaces structured OrthelError.detail from WASM validation failures", async () => {
+  const { OrthelError, WASM_ERROR_DETAIL } = await import("orthel");
+  const engine = await initOrthel();
+
+  // 1. Cyclic group hierarchy -> INVALID_GROUP_HIERARCHY
+  assert.throws(
+    () =>
+      engine.layout({
+        nodes: [{ id: 0, width: 80, height: 40, groupId: 1 }],
+        edges: [],
+        groups: [
+          { id: 1, parentGroup: 2 },
+          { id: 2, parentGroup: 1 },
+        ],
+      }),
+    (err) => {
+      assert.ok(err instanceof OrthelError);
+      assert.equal(err.code, "LAYOUT_VALIDATION_ERROR");
+      assert.ok(err.message.includes("group 1"));
+      assert.equal(err.detail?.code, WASM_ERROR_DETAIL.INVALID_GROUP_HIERARCHY);
+      assert.equal(err.detail?.kind, "INVALID_GROUP_HIERARCHY");
+      assert.equal(err.detail?.targetId, 1);
+      return true;
+    },
+  );
+
+  // 2. Negative node dimension encoded via raw OTHL -> INVALID_NODE_DIMENSIONS
+  const { encodeRequest } = await import("orthel");
+  const validBytes = encodeRequest({
+    nodes: [{ id: 0, width: 80, height: 40 }],
+    edges: [],
+  });
+  // Overwrite node[0].width (offset 24+36+4 = 64) with -5.0f32
+  new DataView(validBytes.buffer, validBytes.byteOffset, validBytes.byteLength).setFloat32(
+    64,
+    -5.0,
+    true,
+  );
+  assert.throws(
+    () => engine.layoutRaw(validBytes),
+    (err) => {
+      assert.ok(err instanceof OrthelError);
+      assert.equal(err.detail?.code, WASM_ERROR_DETAIL.INVALID_NODE_DIMENSIONS);
+      assert.equal(err.detail?.index, 0);
+      assert.ok(err.message.includes("node 0"));
+      return true;
+    },
+  );
+});
+
+test("routeFixedNodes handles 60-node obstacle grid accurately and fast", () => {
+  const nodes = [];
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 10; c++) {
+      nodes.push({
+        id: r * 10 + c + 1,
+        x: c * 140,
+        y: r * 100,
+        width: 90,
+        height: 48,
+      });
+    }
+  }
+  const edges = [];
+  for (let i = 0; i < 40; i++) {
+    edges.push({
+      id: i + 1,
+      sourceNode: (i % 20) + 1,
+      targetNode: 59 - (i % 20) + 1,
+    });
+  }
+  const t0 = performance.now();
+  const routes = routeFixedNodes(nodes, edges, { margin: 12 });
+  const dt = performance.now() - t0;
+  assert.equal(routes.length, 40);
+  for (const r of routes) {
+    assert.ok(r.points.length >= 2);
+    for (let i = 0; i < r.points.length - 1; i++) {
+      const a = r.points[i];
+      const b = r.points[i + 1];
+      assert.ok(Math.abs(a.x - b.x) < 1e-2 || Math.abs(a.y - b.y) < 1e-2);
+    }
+  }
+  assert.ok(dt < 250, `expected 60-node 40-edge fixed routing < 250ms, took ${dt.toFixed(1)}ms`);
+});

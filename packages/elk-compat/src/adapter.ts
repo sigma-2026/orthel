@@ -185,7 +185,8 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
     parseElkMinSize(root.layoutOptions?.["elk.nodeSize.minimum"]) ??
     parseElkMinSize(root.layoutOptions?.["nodeSize.minimum"]);
 
-  const firstLeafByContainerId = new Map<string, number>();
+  const leavesByContainerId = new Map<string, number[]>();
+  const containerPads: Array<{ uniform: number; top?: number }> = [];
 
   const registerLeaf = (child: ElkCompatNode, groupId?: number): number => {
     const nodeIndex = nodes.length;
@@ -241,8 +242,8 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
   const visitChildren = (
     children: readonly ElkCompatNode[],
     parentGroup?: number,
-  ): number | undefined => {
-    let firstLeaf: number | undefined;
+  ): number[] => {
+    const collectedLeaves: number[] = [];
     for (const child of children) {
       if (child.children && child.children.length > 0) {
         const gid = nextGroupId++;
@@ -255,33 +256,91 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
           child.layoutOptions?.["elk.padding"] ?? child.layoutOptions?.["padding"],
         );
         if (containerPad !== undefined) {
-          if (options.groupPadding === undefined) {
-            options.groupPadding = containerPad.uniform;
-          }
-          if (containerPad.top !== undefined && options.groupPaddingTop === undefined) {
-            options.groupPaddingTop = containerPad.top;
-          }
+          containerPads.push(containerPad);
         }
-        const nestedFirst = visitChildren(child.children, gid);
-        if (nestedFirst !== undefined) {
-          firstLeafByContainerId.set(child.id, nestedFirst);
-          if (firstLeaf === undefined) firstLeaf = nestedFirst;
+        const nestedLeaves = visitChildren(child.children, gid);
+        if (nestedLeaves.length > 0) {
+          leavesByContainerId.set(child.id, nestedLeaves);
+          collectedLeaves.push(...nestedLeaves);
         }
         if (child.edges) {
           allRawEdges.push(...child.edges);
         }
       } else {
         const idx = registerLeaf(child, parentGroup);
-        if (firstLeaf === undefined) firstLeaf = idx;
+        collectedLeaves.push(idx);
       }
     }
-    return firstLeaf;
+    return collectedLeaves;
   };
 
   visitChildren(root.children ?? []);
 
+  if (containerPads.length > 0) {
+    let maxUniform = containerPads[0]!.uniform;
+    let maxTop = containerPads[0]!.top;
+    let differs = false;
+    for (let i = 1; i < containerPads.length; i++) {
+      const p = containerPads[i]!;
+      if (Math.abs(p.uniform - containerPads[0]!.uniform) > 1e-3) differs = true;
+      if (p.uniform > maxUniform) maxUniform = p.uniform;
+      if (p.top !== undefined) {
+        if (containerPads[0]!.top !== undefined && Math.abs(p.top - containerPads[0]!.top) > 1e-3) {
+          differs = true;
+        }
+        if (maxTop === undefined || p.top > maxTop) maxTop = p.top;
+      }
+    }
+    if (options.groupPadding === undefined) {
+      options.groupPadding = maxUniform;
+    }
+    if (maxTop !== undefined && options.groupPaddingTop === undefined) {
+      options.groupPaddingTop = maxTop;
+    }
+    if (differs) {
+      warnings.push(
+        `@orthel/elk-compat: multiple containers specify different elk.padding values; using maximum uniform=${maxUniform}${maxTop !== undefined ? `, top=${maxTop}` : ""}`,
+      );
+    }
+  }
+
   if (root.edges) {
     allRawEdges.push(...root.edges);
+  }
+
+  const resolveLeafOnly = (epId: string): number | undefined =>
+    portIndexById.get(epId)?.nodeIndex ?? nodeIndexById.get(epId);
+
+  const entryLeafByContainerId = new Map<string, number>();
+  const exitLeafByContainerId = new Map<string, number>();
+  for (const [cid, leaves] of leavesByContainerId) {
+    if (leaves.length === 0) continue;
+    const leafSet = new Set(leaves);
+    const hasIntraIn = new Set<number>();
+    const hasIntraOut = new Set<number>();
+    for (const rawEdge of allRawEdges) {
+      for (const sId of rawEdge.sources) {
+        const sIdx = resolveLeafOnly(sId);
+        if (sIdx === undefined || !leafSet.has(sIdx)) continue;
+        for (const tId of rawEdge.targets) {
+          const tIdx = resolveLeafOnly(tId);
+          if (tIdx !== undefined && tIdx !== sIdx && leafSet.has(tIdx)) {
+            hasIntraOut.add(sIdx);
+            hasIntraIn.add(tIdx);
+          }
+        }
+      }
+    }
+    const entryLeaf = leaves.find((idx) => !hasIntraIn.has(idx)) ?? leaves[0]!;
+    let exitLeaf = leaves[leaves.length - 1]!;
+    for (let k = leaves.length - 1; k >= 0; k--) {
+      if (!hasIntraOut.has(leaves[k]!)) {
+        exitLeaf = leaves[k]!;
+        break;
+      }
+    }
+    entryLeafByContainerId.set(cid, entryLeaf);
+    exitLeafByContainerId.set(cid, exitLeaf);
   }
 
   const edges: OrthelEdge[] = [];
@@ -291,11 +350,13 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
 
   const resolveEndpoint = (
     epId: string,
+    role: "source" | "target",
   ): { nodeIndex: number; portIndex?: number; groupId?: number } | undefined => {
     const port = portIndexById.get(epId);
     const groupId = groupIdByContainerId.get(epId);
-    const nodeIndex =
-      port?.nodeIndex ?? nodeIndexById.get(epId) ?? firstLeafByContainerId.get(epId);
+    const containerLeaf =
+      role === "source" ? exitLeafByContainerId.get(epId) : entryLeafByContainerId.get(epId);
+    const nodeIndex = port?.nodeIndex ?? nodeIndexById.get(epId) ?? containerLeaf;
     if (nodeIndex === undefined) return undefined;
     return {
       nodeIndex,
@@ -306,6 +367,11 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
 
   for (let i = 0; i < allRawEdges.length; i++) {
     const edge = allRawEdges[i]!;
+    if (edge.labels && edge.labels.length > 1) {
+      warnings.push(
+        `@orthel/elk-compat: edge '${edge.id}' has ${edge.labels.length} labels; only the first label is placed`,
+      );
+    }
     const firstLabel = edge.labels?.[0];
     const labelWidth = firstLabel?.width;
     const labelHeight = firstLabel?.height;
@@ -320,10 +386,10 @@ export function fromElkGraph(root: ElkCompatNode): ElkTranslation {
     };
 
     const resolvedSources = edge.sources
-      .map(resolveEndpoint)
+      .map((id) => resolveEndpoint(id, "source"))
       .filter((x): x is NonNullable<typeof x> => x !== undefined);
     const resolvedTargets = edge.targets
-      .map(resolveEndpoint)
+      .map((id) => resolveEndpoint(id, "target"))
       .filter((x): x is NonNullable<typeof x> => x !== undefined);
 
     if (resolvedSources.length === 0 || resolvedTargets.length === 0) continue;

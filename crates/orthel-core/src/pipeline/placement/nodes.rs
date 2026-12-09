@@ -357,7 +357,7 @@ pub(super) fn assemble_placed_graph(
 
     let mut placed_ports = ports::place_ports(ctx.graph, &placed_nodes, ctx.options.direction);
     if !has_groups {
-        adj_total_secondary = refine_port_aligned_centers(
+        adj_total_secondary = straighten_edges_by_face_overlap(
             ctx,
             &ordered.layered,
             &mut centers,
@@ -412,6 +412,10 @@ pub(super) fn assemble_placed_graph(
             frame,
         );
     }
+    for d in 0..dummy_count {
+        adj_total_secondary =
+            adj_total_secondary.max(centers[real_count + d] + ctx.options.padding);
+    }
     for (d, dp) in dummy_points.iter_mut().enumerate() {
         let v = real_count + d;
         let l = ordered.layered.layer_of_node[v];
@@ -434,12 +438,35 @@ pub(super) fn assemble_placed_graph(
     }
 }
 
-/// Port-aware post-BK coordinate refinement: slides real nodes and 1-hop dummy
-/// waypoints within their legal intra-layer gaps to align connected anchors with
-/// zero added crossings.
+/// One adjacent-layer connection of a real node: the interval of secondary offsets
+/// (relative to each endpoint's center) at which the edge may attach.
+#[derive(Clone, Copy)]
+struct StraightEnd {
+    owner: usize,
+    other: usize,
+    own_lo: f32,
+    own_hi: f32,
+    other_lo: f32,
+    other_hi: f32,
+}
+
+struct Rec {
+    node: usize,
+    face: u8,
+    other: usize,
+    partner: usize,
+    port_off: f32,
+    portless: bool,
+}
+
+/// Bend-minimizing coordinate refinement: slides each real node inside its legal
+/// intra-layer gap to the position that makes the largest number of its incident
+/// adjacent-layer edges *straight* (source/target attachment intervals overlap, so
+/// the router emits a single segment, i.e. zero bends). Ties keep the node as close
+/// as possible to its Brandes–Köpf position, so every sweep is monotone and idempotent.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn refine_port_aligned_centers(
+fn straighten_edges_by_face_overlap(
     ctx: &PipelineContext<'_>,
     layered: &crate::pipeline::ir::LayeredGraph,
     centers: &mut [f32],
@@ -449,15 +476,140 @@ fn refine_port_aligned_centers(
     frame: AxisFrame,
 ) -> f32 {
     let horiz = ctx.options.direction.is_horizontal();
-    let has_ports = !ctx.graph.ports.is_empty();
     let real_count = layered.real_node_count;
     let layer_count = layered.layers.len();
-    let mut cands: Vec<f32> = Vec::new();
     let mut max_edge = total_secondary - ctx.options.padding;
 
+    let mut recs: Vec<Rec> = Vec::new();
+    for we in &layered.acyclic.edges {
+        let orig = &ctx.graph.edges[we.original_index];
+        if we.is_self_loop
+            || (we.reversed && (orig.source_port.is_some() || orig.target_port.is_some()))
+        {
+            continue;
+        }
+        let (src, tgt) = (orig.source_node as usize, orig.target_node as usize);
+        let chain = &layered.edge_chains[we.original_index];
+        let (src_other, tgt_other) = match (chain.first(), chain.last(), we.reversed) {
+            (Some(&f), Some(&l), false) => (f, l),
+            (Some(&f), Some(&l), true) => (l, f),
+            _ if layered.layer_of_node[src].abs_diff(layered.layer_of_node[tgt]) == 1 => (tgt, src),
+            _ => continue,
+        };
+        let mut off = [0.0_f32; 2];
+        let mut portless = [true; 2];
+        let mut skip = false;
+        for (i, (node, port)) in [(src, orig.source_port), (tgt, orig.target_port)]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(pid) = port {
+                let p = &placed_ports[pid as usize];
+                if crate::pipeline::routing::geometry::is_perpendicular_side(p.side, horiz) {
+                    skip = true;
+                }
+                off[i] = frame.secondary_of(p.x, p.y) - centers[node];
+                portless[i] = false;
+            }
+        }
+        if skip {
+            continue;
+        }
+        let base = recs.len();
+        let linked = chain.is_empty();
+        let rev = u8::from(we.reversed);
+        recs.push(Rec {
+            node: src,
+            face: rev,
+            other: src_other,
+            partner: if linked { base + 1 } else { usize::MAX },
+            port_off: off[0],
+            portless: portless[0],
+        });
+        recs.push(Rec {
+            node: tgt,
+            face: 1 - rev,
+            other: tgt_other,
+            partner: if linked { base } else { usize::MAX },
+            port_off: off[1],
+            portless: portless[1],
+        });
+    }
+
+    let mut order: Vec<usize> = (0..recs.len()).filter(|&i| recs[i].portless).collect();
+    crate::index::sort::sort_usize_by(&mut order, &mut |a, b| {
+        (recs[a].node, recs[a].face)
+            .cmp(&(recs[b].node, recs[b].face))
+            .then_with(|| {
+                crate::geom::math::cmp_f32(centers[recs[a].other], centers[recs[b].other])
+            })
+            .then_with(|| a.cmp(&b))
+    });
+    let mut rank = vec![0_usize; recs.len()];
+    let mut cnt = vec![1_usize; recs.len()];
+    let mut gi = 0;
+    while gi < order.len() {
+        let key = (recs[order[gi]].node, recs[order[gi]].face);
+        let mut gj = gi + 1;
+        while gj < order.len() && (recs[order[gj]].node, recs[order[gj]].face) == key {
+            gj += 1;
+        }
+        for (k, &r) in order[gi..gj].iter().enumerate() {
+            rank[r] = k;
+            cnt[r] = gj - gi;
+        }
+        gi = gj;
+    }
+    let desired_px = (ctx.options.edge_spacing * 0.5).max(6.0);
+    let interval = |r: usize| -> (f32, f32) {
+        let rec = &recs[r];
+        if !rec.portless {
+            return (rec.port_off, rec.port_off);
+        }
+        let h = vertex_secondary_dim(ctx, real_count, rec.node, frame);
+        let n = cnt[r] as f32;
+        let g = (0.84 * h / n).min(desired_px);
+        let lo = -0.42 * h + (rank[r] as f32) * g;
+        let hi = 0.42 * h - (n - 1.0 - rank[r] as f32) * g;
+        if lo <= hi {
+            (lo, hi)
+        } else {
+            let m = 0.5 * (lo + hi);
+            (m, m)
+        }
+    };
+    let mut list: Vec<StraightEnd> = Vec::with_capacity(recs.len());
+    for (r, rec) in recs.iter().enumerate() {
+        let (own_lo, own_hi) = interval(r);
+        let (other_lo, other_hi) = if rec.partner == usize::MAX {
+            (0.0, 0.0)
+        } else {
+            interval(rec.partner)
+        };
+        list.push(StraightEnd {
+            owner: rec.node,
+            other: rec.other,
+            own_lo,
+            own_hi,
+            other_lo,
+            other_hi,
+        });
+    }
+    crate::index::sort::sort_by(&mut list, |a, b| a.owner.cmp(&b.owner));
+    let mut start = vec![0_usize; real_count + 1];
+    for e in &list {
+        start[e.owner + 1] += 1;
+    }
+    for u in 0..real_count {
+        start[u + 1] += start[u];
+    }
+
+    let has_ports = !ctx.graph.ports.is_empty();
+    let mut cands: Vec<f32> = Vec::new();
+    let mut push_cands: Vec<f32> = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
     for pass in 0..4 {
         let backward = (pass & 1) != 0;
-        let directional_only = has_ports && pass < 3;
         for step in 0..layer_count {
             let l = if backward {
                 layer_count - 1 - step
@@ -469,106 +621,136 @@ fn refine_port_aligned_centers(
             for p_step in 0..llen {
                 let pos = if backward { llen - 1 - p_step } else { p_step };
                 let u = layer[pos];
+                if u >= real_count || start[u] == start[u + 1] {
+                    continue;
+                }
                 let half_u = 0.5 * vertex_secondary_dim(ctx, real_count, u, frame);
-                let lo = if pos > 0 {
+                let cur = centers[u];
+                let mut lo = if pos > 0 {
                     centers[layer[pos - 1]]
                         + center_distance(ctx, real_count, layer[pos - 1], u, frame)
                 } else {
                     ctx.options.padding + half_u
                 };
-                let hi = if pos + 1 < layer.len() {
+                let next_hi = if pos + 1 < llen {
                     centers[layer[pos + 1]]
                         - center_distance(ctx, real_count, u, layer[pos + 1], frame)
                 } else {
                     f32::INFINITY
                 };
+                let cap = ctx.options.node_spacing * 3.0 + half_u;
+                lo = lo.max(cur - cap);
+                let hi = next_hi.min(cur + cap);
                 if lo > hi + 0.5 {
                     continue;
                 }
 
+                spans.clear();
                 cands.clear();
-                for we in &layered.acyclic.edges {
-                    let orig = &ctx.graph.edges[we.original_index];
-                    let (src, tgt) = (orig.source_node as usize, orig.target_node as usize);
-                    if u >= real_count {
-                        let ch = &layered.edge_chains[we.original_index];
-                        if ch.len() == 1 && ch[0] == u {
-                            let s0 = centers[src];
-                            let s1 = centers[tgt];
-                            if s0 >= lo && s0 <= hi {
-                                centers[u] = s0;
-                            } else if s1 >= lo && s1 <= hi {
-                                centers[u] = s1;
-                            }
-                            break;
-                        }
-                        continue;
-                    }
-                    let (other, mp, op) = if src == u {
-                        (tgt, orig.source_port, orig.target_port)
-                    } else if tgt == u {
-                        (src, orig.target_port, orig.source_port)
-                    } else {
-                        continue;
-                    };
-                    let ol = layered.layer_of_node[other];
-                    if ol.abs_diff(l) != 1 {
-                        continue;
-                    }
-                    if directional_only && (backward && ol != l + 1 || !backward && ol + 1 != l) {
-                        continue;
-                    }
-                    let port_s = |p_opt: Option<u32>, fb: f32| -> f32 {
-                        p_opt.map_or(fb, |pid| {
-                            let p = &placed_ports[pid as usize];
-                            if crate::pipeline::routing::geometry::is_perpendicular_side(
-                                p.side, horiz,
-                            ) {
-                                f32::INFINITY
-                            } else {
-                                frame.secondary_of(p.x, p.y)
-                            }
-                        })
-                    };
-                    let ms = port_s(mp, centers[u]);
-                    let os = port_s(op, centers[other]);
-                    if ms.is_finite() && os.is_finite() {
-                        cands.push(os - (ms - centers[u]));
-                    }
-                }
-                if cands.is_empty() {
-                    continue;
-                }
-                crate::index::sort::sort_f32(&mut cands);
-                let target = cands[(cands.len() - 1) / 2];
-                // Allow a small downward cascade push (<= 8px) to eliminate tiny port
-                // alignment jogs when `u` is tightly bracketed from below.
-                let desired = if target > hi && target >= lo && (target - hi) <= 8.0 {
-                    let push = target - hi;
-                    for &w in &layer[(pos + 1)..] {
-                        centers[w] += push;
-                        if w < real_count {
-                            let (dx, dy) = if horiz { (0.0, push) } else { (push, 0.0) };
-                            placed_nodes[w].x += dx;
-                            placed_nodes[w].y += dy;
-                            for p in placed_ports.iter_mut() {
-                                if p.node_index as usize == w {
-                                    p.x += dx;
-                                    p.y += dy;
-                                }
+                push_cands.clear();
+                cands.push(clamp_f32(cur, lo, hi));
+                cands.push(lo);
+                cands.push(hi);
+                for e in &list[start[u]..start[u + 1]] {
+                    let co = centers[e.other];
+                    let a = co + e.other_lo - e.own_hi;
+                    let b = co + e.other_hi - e.own_lo;
+                    spans.push((a, b));
+                    cands.push(clamp_f32(a, lo, hi));
+                    cands.push(clamp_f32(b, lo, hi));
+                    if has_ports && pos + 1 < llen {
+                        for x in [a, b] {
+                            if x > next_hi + 0.01 && x <= next_hi + 16.0 && x >= lo {
+                                push_cands.push(x);
                             }
                         }
-                        max_edge = max_edge.max(
-                            centers[w] + 0.5 * vertex_secondary_dim(ctx, real_count, w, frame),
-                        );
                     }
-                    target
-                } else {
-                    clamp_f32(target, lo, hi)
+                }
+                let score = |x: f32| -> usize {
+                    spans
+                        .iter()
+                        .filter(|&&(a, b)| x >= a - 0.01 && x <= b + 0.01)
+                        .count()
                 };
-                let delta = desired - centers[u];
+                let base = clamp_f32(cur, lo, hi);
+                let mut best = base;
+                let mut best_score = score(base);
+                for &x in &cands {
+                    let s = score(x);
+                    if s > best_score
+                        || (s == best_score
+                            && crate::geom::math::abs_f32(x - cur)
+                                < crate::geom::math::abs_f32(best - cur) - 0.01)
+                    {
+                        best = x;
+                        best_score = s;
+                    }
+                }
+
+                if !push_cands.is_empty() {
+                    let mut best_net = 0_isize;
+                    let mut best_push = 0.0_f32;
+                    let mut best_push_x = best;
+                    for &x in &push_cands {
+                        let s_u = score(x);
+                        if s_u <= best_score {
+                            continue;
+                        }
+                        let push = x - next_hi;
+                        let mut suffix_delta = 0_isize;
+                        for &w in &layer[(pos + 1)..] {
+                            if w >= real_count {
+                                continue;
+                            }
+                            let cw = centers[w];
+                            let nw = cw + push;
+                            for e in &list[start[w]..start[w + 1]] {
+                                let co = centers[e.other];
+                                let a = co + e.other_lo - e.own_hi;
+                                let b = co + e.other_hi - e.own_lo;
+                                let before_w = cw >= a - 0.01 && cw <= b + 0.01;
+                                let after_w = nw >= a - 0.01 && nw <= b + 0.01;
+                                suffix_delta += isize::from(after_w) - isize::from(before_w);
+                            }
+                        }
+                        let gain = isize::try_from(s_u - best_score).unwrap_or(isize::MAX);
+                        let net = gain + suffix_delta;
+                        if net > best_net || (net > 0 && net == best_net && push < best_push) {
+                            best_net = net;
+                            best_push = push;
+                            best_push_x = x;
+                        }
+                    }
+                    if best_net > 0 {
+                        for &w in &layer[(pos + 1)..] {
+                            centers[w] += best_push;
+                            if w < real_count {
+                                let (dx, dy) = if horiz {
+                                    (0.0, best_push)
+                                } else {
+                                    (best_push, 0.0)
+                                };
+                                placed_nodes[w].x += dx;
+                                placed_nodes[w].y += dy;
+                                for p in placed_ports.iter_mut() {
+                                    if p.node_index as usize == w {
+                                        p.x += dx;
+                                        p.y += dy;
+                                    }
+                                }
+                                max_edge = max_edge.max(
+                                    centers[w]
+                                        + 0.5 * vertex_secondary_dim(ctx, real_count, w, frame),
+                                );
+                            }
+                        }
+                        best = best_push_x;
+                    }
+                }
+
+                let delta = best - cur;
                 if crate::geom::math::abs_f32(delta) > 0.25 {
-                    centers[u] = desired;
+                    centers[u] = best;
                     let (dx, dy) = if horiz { (0.0, delta) } else { (delta, 0.0) };
                     placed_nodes[u].x += dx;
                     placed_nodes[u].y += dy;
@@ -741,16 +923,22 @@ fn straighten_dummy_chains(
             }
 
             if common_lo <= common_hi {
-                // Prefer a single straight corridor intersecting both endpoint faces,
-                // then either endpoint center/face, avoiding accidental micro-jogs.
+                // Prefer a single straight-through corridor intersecting both endpoint faces,
+                // then either endpoint center/face, avoiding accidental bends or micro-jogs.
                 let both_lo = common_lo.max(fs0.max(fe0));
                 let both_hi = common_hi.min(fs1.min(fe1));
-                let target = if s_start >= common_lo && s_start <= common_hi {
+                let target = if both_lo <= both_hi {
+                    if s_start >= both_lo && s_start <= both_hi {
+                        s_start
+                    } else if s_end >= both_lo && s_end <= both_hi {
+                        s_end
+                    } else {
+                        clamp_f32((s_start + s_end) * 0.5, both_lo, both_hi)
+                    }
+                } else if s_start >= common_lo && s_start <= common_hi {
                     s_start
                 } else if s_end >= common_lo && s_end <= common_hi {
                     s_end
-                } else if both_lo <= both_hi {
-                    clamp_f32((s_start + s_end) * 0.5, both_lo, both_hi)
                 } else if common_lo.max(fs0) <= common_hi.min(fs1) {
                     clamp_f32(s_start, common_lo.max(fs0), common_hi.min(fs1))
                 } else if common_lo.max(fe0) <= common_hi.min(fe1) {
@@ -762,9 +950,43 @@ fn straighten_dummy_chains(
                     centers[d] = target;
                 }
             } else {
-                // Piecewise-straight corridor sweep from start to end.
-                let mut cur = s_start;
-                for (&d, &(lo, hi)) in chain.iter().zip(bounds.iter()) {
+                // Bidirectional prefix/suffix straightening before sweeping middle dummies.
+                let mut p_coord = s_start;
+                let mut p = 0;
+                while p < chain.len() && s_start >= bounds[p].0 && s_start <= bounds[p].1 {
+                    p += 1;
+                }
+                if p == 0 && bounds[0].0.max(fs0) <= bounds[0].1.min(fs1) {
+                    p_coord = clamp_f32(s_start, bounds[0].0.max(fs0), bounds[0].1.min(fs1));
+                    while p < chain.len() && p_coord >= bounds[p].0 && p_coord <= bounds[p].1 {
+                        p += 1;
+                    }
+                }
+                for &d in &chain[..p] {
+                    centers[d] = p_coord;
+                }
+
+                let mut q_coord = s_end;
+                let mut q = chain.len();
+                while q > p && s_end >= bounds[q - 1].0 && s_end <= bounds[q - 1].1 {
+                    q -= 1;
+                }
+                if q == chain.len() && q > p {
+                    let last = chain.len() - 1;
+                    if bounds[last].0.max(fe0) <= bounds[last].1.min(fe1) {
+                        q_coord =
+                            clamp_f32(s_end, bounds[last].0.max(fe0), bounds[last].1.min(fe1));
+                        while q > p && q_coord >= bounds[q - 1].0 && q_coord <= bounds[q - 1].1 {
+                            q -= 1;
+                        }
+                    }
+                }
+                for &d in &chain[q..] {
+                    centers[d] = q_coord;
+                }
+
+                let mut cur = if p > 0 { p_coord } else { s_start };
+                for (&d, &(lo, hi)) in chain[p..q].iter().zip(bounds[p..q].iter()) {
                     let y = clamp_f32(cur, lo, hi);
                     centers[d] = y;
                     cur = y;
@@ -922,7 +1144,7 @@ fn separate_overlapping_groups(
         crate::geom::Rect::from_xywh(p0, c[u] - s_dim * 0.5, p_dim, s_dim)
     };
 
-    for _outer in 0..2 {
+    for _outer in 0..4 {
         let mut moved = false;
         for depth in (1..=max_depth).rev() {
             for p_idx in 0..act.len() {

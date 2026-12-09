@@ -25,6 +25,7 @@ export interface OrthelNode {
   width: number;
   height: number;
   groupId?: number;
+  /** Default: "fixedOrder". In portless DAGs, "free" also permits a side elbow at this node. */
   portConstraint?: PortConstraint;
   layerHint?: number;
 }
@@ -99,7 +100,7 @@ export interface OrthelOptions {
   /** Mental-Map stability weight in [0, 1]. Default: 0.65. */
   stabilityWeight?: number;
   crossingSweeps?: number;
-  /** Stage 4 coordinate assignment strategy. Default: `"balanced"` (Brandes–Köpf). */
+  /** Placement strategy. In tree mode, "compact" also tests narrower sibling orders on unconstrained first layouts. Default: `"balanced"` (Brandes–Köpf). */
   placementStrategy?: PlacementStrategy;
   /** Stage 2 layering strategy (layered algorithm). Default: `"networkSimplex"` (Gansner et al. 1993). */
   layeringStrategy?: LayeringStrategy;

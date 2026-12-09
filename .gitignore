@@ -31,3 +31,11 @@ Thumbs.db
 !.vscode/extensions.json
 *.swp
 *.swo
+
+# Local secrets and private replay data
+.env
+.env.*
+*.pem
+*.key
+*.p12
+/private-traffic/

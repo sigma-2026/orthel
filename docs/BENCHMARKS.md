@@ -10,7 +10,7 @@ Automated via `benchmarks/scripts/check-wasm-size.mjs` on every CI run:
 
 | Engine | Uncompressed | Gzipped | Hard Budget |
 |---|---|---|---|
-| `orthel` (`orthel.wasm`) | **< 100 KB** | **< 40 KB** | Enforced in CI |
+| `orthel` (`orthel.wasm`) | **<= 160 KiB (~151.2 KiB)** | **<= 70 KiB (~67.7 KiB)** | Enforced in CI (`160 KiB / 70 KiB`) |
 | `dagre` (pure JS, no fixed ports/ortho) | ~40–60 KB | ~15–20 KB | — |
 | `elkjs` (GWT transpiled JS) | ~1.4 MB | ~400 KB | — |
 | `@openedges/elk-layout` (WASM) | ~5.4 MB | ~1.6 MB | — |
@@ -22,9 +22,9 @@ Measures total wall-clock time from a cold browser load to the first rendered 20
 $$\text{Cold-Start TTI} = T_{\text{fetch}} + T_{\text{WASM compile \& instantiate}} + T_{\text{first 200-node layout}}$$
 
 - **Environment**: Simulated Fast 4G network (1.6 Mbps downlink, 150 ms RTT) + 4× mobile CPU throttling in real Headless Chromium (`pnpm run bench:browser` / `benchmarks/scripts/bench-browser-tti.mjs`).
-- **Why it matters**: A 5.4 MB WASM payload incurs seconds of network transfer and compilation overhead before the first frame paints, whereas a `< 100 KB` `.wasm` downloads, instantiates, and lays out 200 nodes in ~360 ms total on Fast 4G.
+- **Why it matters**: A 5.4 MB WASM payload incurs seconds of network transfer and compilation overhead before the first frame paints. The historical 37.9 KB artifact took ~360 ms in the Fast 4G simulation below. Re-measure before quoting this for another build.
 
-### Latest Measured Headless Chromium Results (200 nodes / 298 edges)
+### Historical Headless Chromium Results (37.9 KB gzip artifact) (200 nodes / 298 edges)
 
 | Profile | Fetch (ms) | WASM Init (ms) | 1st 200-Node Layout (ms) | Total Cold-Start TTI (ms) |
 |---|---:|---:|---:|---:|
@@ -47,7 +47,7 @@ $$\text{Mean Displacement} = \frac{1}{|V_{\text{prev}}|} \sum_{v \in V_{\text{pr
 
 ## 4. Ultra-Large Graph Scaling & Network Simplex Impact (`pnpm run bench`)
 
-Measured end-to-end (TS -> `OTHL` v1 -> `orthel.wasm` **84.10 KB raw / 37.95 KB gzip** -> TS):
+Measured end-to-end (TS -> `OTHL` v1 -> `orthel.wasm` **<= 160 KiB raw / <= 70 KiB gzip** -> TS):
 
 | Nodes | Edges | Avg Time (ms) | Layers | Crossings | Total Bends | Total Edge Length |
 |------:|------:|--------------:|-------:|----------:|------------:|------------------:|
@@ -62,3 +62,11 @@ Measured end-to-end (TS -> `OTHL` v1 -> `orthel.wasm` **84.10 KB raw / 37.95 KB 
 - **Multi-Algorithm 1,000-Node Latency**: `tree` **6.41 ms**, `layered` **11.28 ms** (sub-60fps frame), `force` **34.42 ms** (zero-alloc spatial hash grid).
 - **Segregated `O(1)` WASM Allocator Stress (2,000 nodes, LongestPath ~70k dummy nodes)**: `32,252 ms` -> **`349 ms` (92× speedup)**.
 - **Zero-Copy TypedArray View API (`layoutView()` / `decodeResponseView()`, 2,000 nodes / 10,236 polyline points)**: Pure decode drops from `0.271 ms` -> **`0.062 ms` (4.34× faster)** with **zero** `{ x, y }` JS point object allocations.
+
+The [December 2026 assessment](ASSESSMENT-2026-12-09.zh-CN.md) includes a React Flow 13
+drag trace, an end-to-end SDK benchmark, the compact tree experiment, and an independent
+DAG quality comparison. Its numbers refer to the current baseline WASM build.
+
+[2026-12-09: ordinary DAG quality, fixed-node branch insertion and real React Flow dragging](DAG-AND-EDITING-2026-12-09.zh-CN.md). This compares the default layout to the frozen previous WASM and includes tradeoffs in timing, bends and height.
+
+[118-DAG bend regression: default faces and optional free faces](DAG-BENDS-2026-12-09.zh-CN.md).

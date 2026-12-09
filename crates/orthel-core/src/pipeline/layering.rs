@@ -803,8 +803,37 @@ fn balance_layers(
     }
 }
 
-/// Insert virtual dummy waypoints for every edge with `layer[target] - layer[source] > 1`.
-fn build_proper_layered_graph(
+/// A greedy order can reverse an edge even in a DAG. Restore the input direction
+/// only when a topological traversal confirms that no feedback edge is needed.
+pub(super) fn orient_as_dag(mut g: AcyclicGraph, n: usize) -> Option<AcyclicGraph> {
+    let mut indegree = vec![0usize; n];
+    for e in &mut g.edges {
+        if e.reversed {
+            core::mem::swap(&mut e.source, &mut e.target);
+            e.reversed = false;
+        }
+        indegree[e.target] += 1;
+    }
+    let mut queue: Vec<_> = (0..n).filter(|&u| indegree[u] == 0).collect();
+    let mut pos = 0;
+    while pos < queue.len() {
+        let u = queue[pos];
+        pos += 1;
+        for e in &g.edges {
+            if e.source == u {
+                indegree[e.target] -= 1;
+                if indegree[e.target] == 0 {
+                    queue.push(e.target);
+                }
+            }
+        }
+    }
+    g.reversed_count = 0;
+    (pos == n).then_some(g)
+}
+
+/// Insert dummy waypoints for each edge spanning more than one rank.
+pub(super) fn build_proper_layered_graph(
     acyclic: AcyclicGraph,
     real_node_count: usize,
     mut layer_of_node: Vec<usize>,

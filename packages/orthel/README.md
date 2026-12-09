@@ -1,16 +1,19 @@
 # `orthel`
 
-Clean-room, **MIT / Apache-2.0**, **sub-100KB** orthogonal layered graph layout engine in Rust/WASM — built for modern web canvases (React Flow, Vue Flow, AI Agent workflows, diagrams) and zero-dependency Rust apps.
+Clean-room, **MIT**, **compact** orthogonal layered graph layout engine in Rust/WASM — built for modern web canvases (React Flow, Vue Flow, AI Agent workflows, diagrams) and zero-dependency Rust apps.
 
-- **84.1 KB raw / 37.95 KB gzip** baseline WebAssembly MVP binary (optional `orthel/wasm-simd` build included)
-- **28× median speedup** vs `elkjs` (1,000 nodes in ~11 ms, 2,000 nodes in ~33 ms)
+- **151.2 KiB raw / 67.7 KiB gzip** baseline WebAssembly MVP binary (optional `orthel/wasm-simd` build included)
+- For fewer turns on unconstrained DAGs, the default preserves the normal entry and exit faces. Set `portConstraint: "free"` on individual nodes only when a side connection is allowed. See the [bend measurements and example](https://github.com/sigma-2026/orthel/blob/main/docs/DAG-BENDS-2026-12-09.zh-CN.md).
+- Bounded refinement for ordinary DAGs trades layout time for fewer routed crossings and a smaller node span. See the [quality and timing measurements](https://github.com/sigma-2026/orthel/blob/main/docs/DAG-AND-EDITING-2026-12-09.zh-CN.md).
 - **Zero-JSON `OTHL` v1 TypedArray ABI** + `layoutView()` zero-copy SoA API
 - **First-class fixed ports, nested compound groups, obstacle-avoiding 90° routing, edge labels, and Mental-Map stability**
 
 ## Install
 
+For the source alpha, follow the [build and packaging guide](https://github.com/sigma-2026/orthel/blob/main/docs/RELEASE.md). After a registry release, select its explicit version:
+
 ```bash
-pnpm add orthel
+pnpm add orthel@0.1.0-alpha.0
 ```
 
 ## Quick Start
@@ -44,10 +47,17 @@ const previousLayout = toPreviousLayout(result); // Feed into next edit for Ment
 | `orthel/worker` | `OrthelWorkerClient`, `attachOrthelWorker` (zero-copy `Transferable ArrayBuffer` RPC) |
 | `orthel/svg` | `pointsToSvgPath`, `pointsToSplineSvgPath`, `pointsToPolylineAttr`, `extractJunctionPoints`, `edgeMidpoint` |
 | `orthel/codec` | Standalone `OTHL` v1 binary encoder/decoder |
-| `orthel/wasm` | Baseline MVP `orthel.wasm` binary (84 KB raw / 38 KB gzip) |
+| `orthel/wasm` | Baseline MVP `orthel.wasm` binary (151.2 KiB raw / 67.7 KiB gzip) |
 | `orthel/wasm-simd` | Optional `simd128` `orthel-simd.wasm` binary |
 
 ## Ecosystem Packages
 
-- **`@orthel/react-flow`**: Drop-in React Flow / Vue Flow adapter (`createReactFlowLayout`, `FlowLayoutSession`, `getOrthelEdgePath`) — see the [5-Minute React Flow Migration Guide](../../docs/MIGRATION_REACT_FLOW.md).
+- **`@orthel/react-flow`**: Drop-in React Flow / Vue Flow adapter (`createReactFlowLayout`, `FlowLayoutSession`, `getOrthelEdgePath`) — see the [5-Minute React Flow Migration Guide](https://github.com/sigma-2026/orthel/blob/main/docs/MIGRATION_REACT_FLOW.md).
 - **`@orthel/elk-compat`**: Thin Top-15 ELK JSON adapter (`ElkCompat`, `layoutElkCompat`) for effortless `elkjs` migration.
+
+For an initial tree with unordered siblings, use
+`{ algorithm: "tree", placementStrategy: "compact" }`. The engine tests sibling swaps
+using node dimensions and keeps the ordinary layout if the whole forest would not
+become narrower across the flow axis. A previous layout, fixed model order, any
+ports, groups, or non-tree edges disable the search. Stable sibling order takes
+precedence over a tighter drawing during incremental edits.

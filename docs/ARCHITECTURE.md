@@ -1,6 +1,6 @@
 # `orthel` Technical Architecture
 
-This document is the authoritative architectural map for both human maintainers and AI coding assistants working in `orthel`. Every module is designed for **high cohesion, strict single responsibility, explicit typed contracts, and zero-cost extensibility** while enforcing the hard sub-100KB WASM budget.
+This document is the authoritative architectural map for both human maintainers and AI coding assistants working in `orthel`. Every module is designed for **high cohesion, strict single responsibility, explicit typed contracts, and zero-cost extensibility** while enforcing the hard `<= 160 KiB raw / <= 70 KiB gzip` WASM budget.
 
 ---
 
@@ -9,7 +9,7 @@ This document is the authoritative architectural map for both human maintainers 
 1. **Strict Acyclic Layer Boundaries** — Dependencies flow strictly downward (`Adapters -> TS SDK -> OTHL v1 ABI -> WASM FFI -> ABI Codec -> Pure Rust Core`). No reverse imports, no cross-layer leakage.
 2. **One File, One Concept (~60–180 lines)** — Every file owns a single, unmistakable responsibility with a doc header stating its invariants. No God files, no loose parallel arrays, no duplicated axis-flipping branches.
 3. **Typed Stage-Transition IR & Open-Closed Extensibility** — The 5-stage pipeline uses static-dispatch traits (`LayoutPipeline<CB, LA, CM, CA, ER>`) with typed intermediate representations (`AcyclicGraph -> LayeredGraph -> OrderedGraph -> PlacedGraph -> Vec<EdgeRoute>`). Future algorithms (e.g., Brandes–Köpf placement, dummy-node long-edge splitting, obstacle-avoiding channel routing) plug in via `.with_*()` with **zero vtable overhead and zero WASM bloat**.
-4. **Sub-100KB Uncompressed WASM (`< 40 KB` gzipped)** —
+4. **Compact Sub-70KiB Gzipped WASM (`<= 160 KiB` raw / `<= 70 KiB` gzipped)** —
    - Zero third-party dependencies in `orthel-core` and `orthel-abi` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`).
    - Deterministic `SortedMap<K, V>` over contiguous `Vec<(K, V)>` instead of `BTreeMap` or `HashMap` — eliminates both `SipHash` nondeterminism and ~14 KB+ of `BTreeMap` node-rebalancing monomorphizations in WASM.
    - Zero `serde` / `serde_json` / `wasm-bindgen` glue.
@@ -174,7 +174,7 @@ Both `crates/orthel-abi/src/spec.rs` and `packages/orthel/src/protocol.ts` defin
 1. Create a single cohesive module (e.g., `crates/orthel-core/src/pipeline/placement/brandes_kopf.rs`).
 2. Implement the matching trait from `pipeline/traits.rs` (e.g., `impl CoordinateAssigner for BrandesKopfPlacer`).
 3. Compose via `LayoutPipeline::standard().with_coordinate_assigner(BrandesKopfPlacer)` — zero edits to other stages, zero runtime dispatch cost.
-4. Run `cargo test --workspace` and `bash scripts/build-wasm.sh` to verify invariants and the `< 100 KB` budget.
+4. Run `cargo test --workspace` and `bash scripts/build-wasm.sh` to verify invariants and the `<= 160 KiB / 70 KiB gzip` budget.
 
 ### Adding a New Option or Wire Field
 1. Add the field to `crates/orthel-core/src/model/options.rs` and validation in `model/validate.rs`.

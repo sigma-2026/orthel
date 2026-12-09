@@ -10,10 +10,10 @@ members = [
 version = "0.1.0-alpha.0"
 edition = "2021"
 rust-version = "1.75"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 authors = ["orthel contributors"]
-repository = "https://github.com/orthel/orthel"
-homepage = "https://github.com/orthel/orthel"
+repository = "https://github.com/sigma-2026/orthel"
+homepage = "https://github.com/sigma-2026/orthel"
 documentation = "https://docs.rs/orthel-core"
 keywords = ["graph", "layout", "orthogonal", "wasm", "sugiyama"]
 categories = ["algorithms", "graphics", "wasm", "visualization"]
@@ -32,7 +32,7 @@ cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 too_many_lines = "allow"
 
-# Release profile tuned aggressively for sub-100KB WASM bundle size
+# Release profile tuned aggressively for compact WASM bundle size
 [profile.release]
 opt-level = "z"
 lto = "fat"
