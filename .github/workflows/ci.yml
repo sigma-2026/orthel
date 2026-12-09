@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      release_archives:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -24,6 +28,8 @@ jobs:
           node-version: 22
       - name: Clean-Room Hygiene Scan
         run: node scripts/check-clean-room.mjs
+      - name: Check alpha release and retry rules
+        run: python3 -B -m unittest discover -s scripts -p 'test_registry_release.py'
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses bans sources
@@ -92,6 +98,17 @@ jobs:
       - name: Run TypeScript & WASM E2E tests
         run: pnpm run test:ts
       - name: Install packed SDKs and verify Rust archives
+        env:
+          RELEASE_ARCHIVES: ${{ inputs.release_archives && format('{0}/registry-archives', runner.temp) || '' }}
         run: |
           bash scripts/build-wasm.sh --simd
           bash scripts/check-packages.sh
+      - name: Keep consumer-tested archives for this release run
+        if: inputs.release_archives
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: registry-archives
+          path: ${{ runner.temp }}/registry-archives/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
