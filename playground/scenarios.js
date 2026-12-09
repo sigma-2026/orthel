@@ -8,9 +8,33 @@ import { researchGraph } from "./research.js";
  * - `agent`   -> `@orthel/react-flow` (`FlowLayoutSession`)
  * - `cloud`   -> `@orthel/elk-compat` (`ElkCompat`)
  * - `lineage` -> `@orthel/elk-compat` (`ElkCompat`)
- * - `org`     -> `orthel` native (`OrthelEngine`)
+ * - `release`, `review`, `org` -> `orthel` native (`OrthelEngine`)
  * - `stress`  -> `orthel` native (`OrthelEngine`)
  */
+
+function pipeline(id, title, steps, links) {
+  return {
+    id,
+    title,
+    defaults: {
+      direction: "right", algorithm: "layered", layeringStrategy: "networkSimplex",
+      placementStrategy: "balanced", edgeStyle: "rounded", stabilityWeight: 0.85,
+      groupPaddingTop: 38, aspectRatio: 0, preserveModelOrder: false,
+    },
+    build() {
+      return {
+        kind: "native",
+        nodeMeta: steps.map(([title, subtitle]) => ({ title, subtitle })),
+        groupMeta: {},
+        graph: {
+          nodes: steps.map((_, i) => ({ id: i + 1, width: 129, height: 51 })),
+          ports: [],
+          edges: links.map(([sourceNode, targetNode], id) => ({ id, sourceNode, targetNode })),
+        },
+      };
+    },
+  };
+}
 
 export const SCENARIOS = {
   research: {
@@ -406,6 +430,15 @@ export const SCENARIOS = {
     },
   },
 
+  release: pipeline("release", "Release pipeline", [
+    ["Commit", "Trigger"], ["Build", "Compile"], ["Unit tests", "Check"],
+    ["Integration", "Check"], ["Package", "Artifact"], ["Approve", "Gate"],
+    ["Deploy", "Release"], ["Verify", "Monitor"],
+  ], [[0, 1], [1, 2], [1, 3], [1, 4], [2, 5], [3, 5], [4, 5], [5, 6], [6, 7]]),
+  review: pipeline("review", "Review cycle", [
+    ["Brief", "Intake"], ["Draft", "Author"], ["Review", "Editor"],
+    ["Revise", "Changes"], ["Approve", "Decision"], ["Publish", "Output"],
+  ], [[0, 1], [1, 2], [2, 3], [3, 1], [2, 4], [4, 5]]),
   org: {
     id: "org",
     title: "Org chart",

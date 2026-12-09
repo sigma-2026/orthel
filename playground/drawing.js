@@ -10,6 +10,8 @@ const previews = {
   agent: "M3 19h6V8h9v11h10M9 19v7h13v-7",
   cloud: "M3 5h26v21H3zM7 11h9v11H7zM16 16h8m-3-3 3 3-3 3",
   lineage: "M2 7h7v9h14V7h7M2 25h7v-9m14 0v9h7",
+  release: "M2 16h6V6h13v10h9M8 16h13M8 16v10h13V16",
+  review: "M2 18h25m-6-5 6 5-6 5M9 18V7h11v11",
   org: "M16 5v9M5 25V14h22v11m-11-11v11",
   stress: "M4 6h24M4 16h24M4 26h24M7 6v20m9-20v20m9-20v20",
 };

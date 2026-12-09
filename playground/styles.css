@@ -697,3 +697,264 @@ textarea {
     font-size: 10px;
   }
 }
+
+/* Keep the drawing usable before the notebook begins. */
+.studio {
+  min-height: auto;
+}
+.sheet {
+  flex: none;
+}
+.canvas-stage {
+  height: clamp(310px, 49svh, 620px);
+  flex: none;
+}
+.topline .bench-portal {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: #ead8ff;
+  color: #27212e;
+  border: 1px solid #f2e5ff;
+  border-radius: 3px;
+  font: 650 14px/1.1 system-ui;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 8px 13px;
+}
+.bench-portal:hover {
+  background: #f8edff;
+  text-decoration: none;
+}
+.plate-icon {
+  font-size: 19px;
+}
+.portal-count {
+  font: 10px var(--mono);
+  border-left: 1px solid #a392b0;
+  padding-left: 9px;
+}
+.patch-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--rule);
+  padding: 14px 0 23px;
+}
+.patch-note p {
+  font-size: 14px;
+  line-height: 1.4;
+  margin-top: 2px;
+  color: #f7eee6;
+}
+.patch-note output:not(:empty) {
+  display: block;
+  color: #dfc6f5;
+  font: 11px/1.4 var(--mono);
+  margin-top: 5px;
+}
+.patch-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  white-space: nowrap;
+  font: 12px system-ui;
+}
+.patch-actions button {
+  border: 1px solid #796b80;
+  border-radius: 2px;
+  padding: 6px 9px;
+  color: #f2e8ef;
+}
+.patch-actions button:hover {
+  background: #403549;
+}
+.patch-actions a {
+  color: #e6c5fa;
+}
+.field-notes {
+  background: #f5f0e7;
+  color: #241f26;
+  border-top: 4px solid #f18a66;
+}
+.notes-wrap {
+  max-width: 1620px;
+  margin: auto;
+  padding: clamp(26px, 4vw, 66px) clamp(18px, 4.2vw, 82px);
+}
+.notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  border-bottom: 1px solid #a79c94;
+  padding-bottom: 16px;
+}
+.field-notes .folio {
+  color: #90503f;
+}
+.notes-head h2 {
+  font:
+    540 clamp(30px, 4vw, 68px) / 1.07 Helvetica,
+    Arial,
+    sans-serif;
+  letter-spacing: -0.055em;
+}
+.atlas-entry {
+  font: 600 13px system-ui;
+  border-bottom: 1px solid;
+  padding-bottom: 3px;
+}
+.study {
+  display: grid;
+  grid-template-columns: minmax(210px, 0.7fr) minmax(0, 1.6fr);
+  gap: clamp(20px, 4vw, 76px);
+  padding: 22px 0 26px;
+  align-items: center;
+}
+.study-copy {
+  min-width: 0;
+}
+#study-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#study-tabs button {
+  padding: 5px 7px;
+  border: 1px solid #b9ada4;
+  border-radius: 2px;
+  font: 11px var(--mono);
+}
+#study-tabs button[aria-pressed="true"] {
+  background: #2b2430;
+  color: #fff2e6;
+  border-color: #2b2430;
+}
+#study-value {
+  font:
+    500 clamp(27px, 3vw, 53px) / 1.15 Georgia,
+    serif;
+  letter-spacing: -0.05em;
+  margin: 18px 0 7px;
+}
+#study-note {
+  font-size: 14px;
+  line-height: 1.5;
+  max-width: 44ch;
+}
+#study-source,
+#study-zoom span {
+  font: 11px var(--mono);
+}
+#study-source {
+  display: inline-block;
+  border-bottom: 1px solid;
+  margin-top: 16px;
+}
+#study-zoom {
+  display: block;
+  min-width: 0;
+  text-align: right;
+}
+#study-zoom img {
+  background: #fff;
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid #c7baad;
+}
+#study-zoom span {
+  display: inline-block;
+  margin-top: 4px;
+}
+.lab-routes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-block: 1px solid #bbaea3;
+}
+.lab-routes a {
+  padding: 14px 10px 14px 0;
+}
+.lab-routes small {
+  display: block;
+  font: 10px var(--mono);
+  color: #6a5755;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+.lab-routes b {
+  display: block;
+  font-size: 16px;
+  margin-top: 3px;
+}
+@media (max-width: 860px) {
+  .mobile-brand {
+    order: -1;
+    margin: 0 8px 0 0;
+  }
+  .topline:before {
+    display: none;
+  }
+  .canvas-stage {
+    height: clamp(305px, 45svh, 560px);
+  }
+  .patch-note {
+    padding: 9px 0 13px;
+  }
+  .study {
+    grid-template-columns: 1fr 1.3fr;
+  }
+  .notes-head {
+    align-items: flex-end;
+  }
+  .bench-portal .plate-icon {
+    font-size: 14px;
+  }
+  .topline .bench-portal {
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+}
+@media (max-width: 620px) {
+  .patch-note {
+    display: block;
+  }
+  .patch-actions {
+    margin-top: 7px;
+  }
+  .patch-note p {
+    font-size: 13px;
+  }
+  .study {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .notes-head {
+    display: block;
+  }
+  .atlas-entry {
+    display: inline-block;
+    margin-top: 8px;
+  }
+  .lab-routes {
+    grid-template-columns: 1fr;
+  }
+  .lab-routes a + a {
+    border-top: 1px solid #d4c9bc;
+  }
+  .lab-routes a {
+    padding: 9px 0;
+  }
+  .topline {
+    gap: 4px;
+  }
+  .mobile-brand {
+    margin-right: 2px;
+  }
+  .patch-actions button {
+    padding: 5px 7px;
+  }
+}

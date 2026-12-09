@@ -1,6 +1,6 @@
 # orthel
 
-[简体中文](README.zh-CN.md) · [Try the playground](https://sigma-2026.github.io/orthel/) · [MIT](LICENSE) · **Source alpha: 0.1.0-alpha.0**
+[简体中文](README.zh-CN.md) · [Try the playground](https://sigma-2026.github.io/orthel/) · [Browse the Bench atlas](https://sigma-2026.github.io/orthel-bench/) · [MIT](LICENSE) · **Source alpha: 0.1.0-alpha.0**
 
 Orthogonal graph layout for workflow editors. Drag a node and routes stay attached to its measured handles. Append a branch to a flat workflow and existing steps keep their positions. Use the Rust core natively, or run it in a browser through a small WebAssembly module.
 
@@ -12,7 +12,7 @@ Orthogonal graph layout for workflow editors. Drag a node and routes stay attach
 | Drags a node on a React Flow canvas | `FlowRoutingSession.route` | Keeps positions and unaffected edge objects. A blocked handle can temporarily have no route. |
 | Streams a new flat DAG branch | `createFlowStream` | Pins existing nodes on supported appends. Cycles, nested changes and geometry replacements use the host's full layout. |
 
-Drag a tool in **Research agent**, select **Plan** to trace its connections, or choose **Add node** to append a branch with the existing nodes pinned.
+Try one of eight workflows. In **Research agent**, drag a tool to measure how many routes keep their shape, or choose **Add node** to see how many existing steps stay in place. The [release pipeline](https://sigma-2026.github.io/orthel/?patch=release) fans out to three checks; the [review cycle](https://sigma-2026.github.io/orthel/?patch=review) sends changes back to drafting. [Field notes](https://sigma-2026.github.io/orthel/#field-notes) compare width, crossings and bends on the same DAG.
 
 ## Run the playground from source
 

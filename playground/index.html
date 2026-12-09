@@ -33,17 +33,24 @@
           <div id="scenario-tabs"></div>
         </nav>
         <nav class="project-links" aria-label="Project links">
-          <a href="https://sigma-2026.github.io/orthel-bench/">Bench ↗</a
+          <a href="#field-notes">Field notes ↓</a
           ><a href="https://github.com/sigma-2026/orthel">GitHub ↗</a>
         </nav>
       </aside>
       <main class="console">
         <div class="topline">
-          <span>Playground</span><span class="mobile-brand">orthel</span>
+          <span class="lab-label">Playground</span
+          ><span class="mobile-brand">orthel</span>
+          <a
+            class="bench-portal"
+            href="https://sigma-2026.github.io/orthel-bench/"
+            ><span class="plate-icon" aria-hidden="true">▦</span> Bench
+            <span class="portal-count">75 cases</span> ↗</a
+          >
         </div>
         <div class="heading">
           <div>
-            <p class="folio" id="folio">PATCH 01 / 06</p>
+            <p class="folio" id="folio">PATCH 01 / 08</p>
             <h1 id="banner-title">Research agent</h1>
           </div>
           <div class="actions">
@@ -93,8 +100,77 @@
             </div>
           </div>
         </section>
+        <section class="patch-note" aria-label="Patch notes">
+          <div>
+            <span class="folio">Patch notes</span>
+            <p id="patch-guide">
+              Drag a tool or append a branch to see what stays in place.
+            </p>
+            <output id="edit-readout" aria-live="polite"></output>
+          </div>
+          <div class="patch-actions">
+            <button id="try-patch">Trace Plan</button
+            ><a
+              id="related-case"
+              href="https://sigma-2026.github.io/orthel-bench/#case=real-ai-rag-pipeline"
+              >Related case ↗</a
+            >
+          </div>
+        </section>
       </main>
     </div>
+    <section class="field-notes" id="field-notes" aria-labelledby="notes-title">
+      <div class="notes-wrap">
+        <div class="notes-head">
+          <div>
+            <p class="folio">Field notes / Geometry</p>
+            <h2 id="notes-title">One DAG, three studies.</h2>
+          </div>
+          <a
+            class="atlas-entry"
+            href="https://sigma-2026.github.io/orthel-bench/"
+            >Browse the Bench atlas ↗</a
+          >
+        </div>
+        <div class="study">
+          <div class="study-copy">
+            <div id="study-tabs" aria-label="Layout studies"></div>
+            <p id="study-value">2,066 → 1,584 px</p>
+            <p id="study-note"></p>
+            <a
+              id="study-source"
+              href="https://github.com/sigma-2026/orthel/blob/main/docs/DAG-AND-EDITING-2026-12-09.zh-CN.md"
+              >Read the measurements ↗</a
+            >
+          </div>
+          <a
+            id="study-zoom"
+            target="_blank"
+            rel="noopener"
+            href="../docs/dag-before-after.svg"
+            ><img
+              id="study-img"
+              alt="Ordinary DAG before and after at the same scale"
+              src="../docs/dag-before-after.svg"
+              width="1280"
+              height="510"
+              loading="lazy"
+            /><span>Open full-size figure ↗</span></a
+          >
+        </div>
+        <nav class="lab-routes" aria-label="Explore further">
+          <a href="https://sigma-2026.github.io/orthel-bench/drag/"
+            ><small>Live experiment</small><b>Measure route reuse ↗</b></a
+          ><a
+            href="https://sigma-2026.github.io/orthel-bench/#family=fixed-ports"
+            ><small>Bench collection</small><b>Inspect fixed ports ↗</b></a
+          ><a
+            href="https://github.com/sigma-2026/orthel/blob/main/packages/react-flow/README.md"
+            ><small>Integration</small><b>Use React Flow ↗</b></a
+          >
+        </nav>
+      </div>
+    </section>
     <dialog id="settings" aria-labelledby="settings-title">
       <div class="dialog-head">
         <h2 id="settings-title">Workspace</h2>

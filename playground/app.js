@@ -1,3 +1,4 @@
+import { bindFieldNotes, patchGuide, editSummary } from "./field-notes.js";
 import { boundsOf, draw, esc, thumbnail } from "./drawing.js";
 import { createResearchEditor } from "./research.js";
 import {
@@ -189,9 +190,10 @@ async function applyCustomJson() {
     currentModel.customJson = true;
     editor = null;
     await runCurrentLayout(true);
+    updateGuide();
     els.bannerTitle.textContent = "Custom graph";
     $("folio").textContent = "GRAPH JSON";
-    $("canvas-hint").textContent = "Drag to pan · Scroll to zoom";
+    $("canvas-hint").textContent = "Drag to pan · Ctrl/⌘ + scroll to zoom";
     for (const b of els.scenarioTabs.querySelectorAll("button")) {
       b.classList.remove("active");
       b.setAttribute("aria-pressed", "false");
@@ -583,10 +585,26 @@ async function runCurrentLayout(shouldFit = false) {
   }
 
   if (version !== revision) return;
+  $("edit-readout").textContent = "";
   renderScene(scene, opts);
   if (shouldFit) fitViewport(scene);
 }
 
+function updateGuide() {
+  const custom = !!currentModel?.customJson,
+    [note, related, action] = patchGuide[activeScenarioId];
+  $("patch-guide").textContent = custom
+    ? "Explore your graph, inspect a node or change its layout direction."
+    : note;
+  $("try-patch").textContent = custom || !action ? "Rotate layout" : action;
+  $("related-case").href =
+    "https://sigma-2026.github.io/orthel-bench/" +
+    (custom ? "" : "#case=" + related);
+  $("related-case").textContent = custom
+    ? "Open the atlas ↗"
+    : "Related case ↗";
+  $("edit-readout").textContent = "";
+}
 async function selectScenario(id) {
   if (!engine) return;
   editor = null;
@@ -603,6 +621,7 @@ async function selectScenario(id) {
       : scenario.defaults,
   );
   currentModel = scenario.build(readControls());
+  updateGuide();
 
   // Highlight active tab
   for (const btn of els.scenarioTabs.querySelectorAll(".tab-btn")) {
@@ -615,8 +634,8 @@ async function selectScenario(id) {
     "PATCH " + index + " / " + String(ids.length).padStart(2, "0");
   $("canvas-hint").textContent =
     id === "research"
-      ? "Drag a step · Scroll to zoom"
-      : "Drag to pan · Scroll to zoom";
+      ? "Drag a step · Ctrl/⌘ + scroll to zoom"
+      : "Drag to pan · Ctrl/⌘ + scroll to zoom";
   els.bannerTitle.textContent = scenario.title;
 
   // Sync code snippet tab to match scenario's package
@@ -636,9 +655,11 @@ async function addStreamNode() {
   if (!currentModel) return;
   const n = streamCounter++;
   if (editor) {
+    const before = lastRenderScene;
     editor.append(n);
     const scene = editor.scene();
     renderScene(scene, readControls());
+    $("edit-readout").textContent = editSummary(before, scene, "append");
     const b = boundsOf(scene),
       w = els.stage.clientWidth,
       h = els.stage.clientHeight;
@@ -779,6 +800,23 @@ function selectCodeTab(key) {
 }
 
 function bindEvents() {
+  bindFieldNotes();
+  $("try-patch").addEventListener("click", () => {
+    if (!lastRenderScene) return;
+    if (editor) {
+      selectedNodeId = selectedNodeId === "plan" ? null : "plan";
+      renderScene(lastRenderScene, readControls());
+      $("edit-readout").textContent = selectedNodeId
+        ? lastRenderScene.edges.filter(
+            (e) => e.source === "plan" || e.target === "plan",
+          ).length + " routes meet at Plan."
+        : "";
+    } else {
+      const dirs = ["right", "down", "left", "up"];
+      els.direction.value = dirs[(dirs.indexOf(els.direction.value) + 1) % 4];
+      els.direction.dispatchEvent(new Event("change"));
+    }
+  });
   // Build scenario tabs
   els.scenarioTabs.innerHTML = Object.values(SCENARIOS)
     .map(
@@ -787,7 +825,16 @@ function bindEvents() {
     )
     .join("");
   for (const btn of els.scenarioTabs.querySelectorAll(".tab-btn")) {
-    btn.addEventListener("click", () => selectScenario(btn.dataset.scenario));
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.scenario;
+      const url = new URL(location.href);
+      url.searchParams.set("patch", id);
+      url.hash = "";
+      history.replaceState(null, "", url);
+      await selectScenario(id);
+      if (matchMedia("(max-width:860px)").matches)
+        document.querySelector(".console").scrollIntoView({ block: "start" });
+    });
   }
 
   // Sidebar top tabs (Controls vs Code vs JSON)
@@ -865,6 +912,7 @@ function bindEvents() {
     const id = e.target.closest("[data-node-id]")?.dataset.nodeId;
     const n = lastRenderScene.nodes.find((n) => n.id === id);
     pointer = {
+      before: editor && n ? lastRenderScene : null,
       pid: e.pointerId,
       id,
       n,
@@ -898,7 +946,14 @@ function bindEvents() {
   });
   function endPointer(e) {
     if (pointer?.pid !== e.pointerId) return;
+    if (pointer.moved && pointer.before && editor)
+      $("edit-readout").textContent = editSummary(
+        pointer.before,
+        lastRenderScene,
+        "drag",
+      );
     if (!pointer.moved && e.type === "pointerup") {
+      $("edit-readout").textContent = "";
       selectedNodeId = pointer.id === selectedNodeId ? null : pointer.id;
       renderScene(lastRenderScene, readControls());
     }
@@ -911,6 +966,7 @@ function bindEvents() {
   els.svg.addEventListener("keydown", (e) => {
     const n = e.target.closest("[data-node-id]");
     if (n && (e.key === "Enter" || e.key === " ")) {
+      $("edit-readout").textContent = "";
       e.preventDefault();
       selectedNodeId =
         selectedNodeId === n.dataset.nodeId ? null : n.dataset.nodeId;
@@ -922,6 +978,7 @@ function bindEvents() {
   els.svg.addEventListener(
     "wheel",
     (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const r = els.stage.getBoundingClientRect();
       zoom(
@@ -959,7 +1016,10 @@ async function boot() {
 
   els.wasmBadge.textContent = (wasmBytesLen / 1024).toFixed(1) + " KiB";
   els.coldBadge.textContent = coldMs.toFixed(1) + " ms";
-  await selectScenario("research");
+  const requested = new URLSearchParams(location.search).get("patch");
+  await selectScenario(
+    Object.hasOwn(SCENARIOS, requested) ? requested : "research",
+  );
   els.streamBtn.disabled = false;
 }
 

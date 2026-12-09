@@ -39,10 +39,17 @@ copyDir(path.join(ROOT, "packages/elk-compat/dist"), path.join(VENDOR, "elk-comp
 copyDir(path.join(ROOT, "packages/react-flow/dist"), path.join(VENDOR, "react-flow"));
 fs.copyFileSync(wasmSrc, path.join(VENDOR, "orthel.wasm"));
 
+// Field notes reuse the measured documentation figures instead of maintaining second copies.
+const figures = ["dag-before-after.svg", "bends-default-before-after.svg", "bends-free-before-after.svg"];
+fs.mkdirSync(path.join(OUT, "figures"), { recursive: true });
+for (const name of figures) {
+  fs.copyFileSync(path.join(ROOT, "docs", name), path.join(OUT, "figures", name));
+}
+
 // Rewrite importmap in dist-site/index.html to point to local ./vendor/ bundles
 const indexPath = path.join(OUT, "index.html");
 let html = fs.readFileSync(indexPath, "utf8");
-html = html
+html = html.replaceAll("../docs/dag-before-after.svg", "./figures/dag-before-after.svg")
   .replaceAll("../packages/orthel/dist/index.js", "./vendor/orthel/index.js")
   .replaceAll("../packages/elk-compat/dist/index.js", "./vendor/elk-compat/index.js")
   .replaceAll("../packages/react-flow/dist/index.js", "./vendor/react-flow/index.js");

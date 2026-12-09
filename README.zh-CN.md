@@ -1,6 +1,6 @@
 # orthel
 
-[English](README.md) · [在线试用](https://sigma-2026.github.io/orthel/) · [MIT 许可证](LICENSE) · **源码 Alpha：0.1.0-alpha.0**
+[English](README.md) · [在线试用](https://sigma-2026.github.io/orthel/) · [Bench 案例图册](https://sigma-2026.github.io/orthel-bench/) · [MIT 许可证](LICENSE) · **源码 Alpha：0.1.0-alpha.0**
 
 orthel 是面向持续编辑工作流的正交布局引擎。拖动节点时，线跟随实际测量的端口，无关边可以保留原对象；Agent 给平面工作流追加分支时，已有步骤可以留在原地。内核可直接用于 Rust，也可通过 WASM 在浏览器中运行。
 
@@ -12,7 +12,7 @@ orthel 是面向持续编辑工作流的正交布局引擎。拖动节点时，�
 | 拖动节点 | `FlowRoutingSession.route` | 保留未受影响的连线；端口完全遮挡时暂不画线，障碍移走后重试。 |
 | Agent 追加分支 | `createFlowStream` | 支持的平面 DAG 追加固定旧节点。成环、嵌套组或替换几何信息时回到宿主的完整布局。 |
 
-在默认示例里可以拖动工具节点，点选 **Plan** 追踪相连的线路，或点 **Add node** 追加分支，保留已有节点的位置。
+首页有 8 个可运行的工作流。打开默认的 **Research agent**，拖动一个工具，看有多少条路线保持原形；点 **Add node**，看有多少个旧节点留在原地。也可以试试并行检查汇合的[发布流水线](https://sigma-2026.github.io/orthel/?patch=release)，或带返工回路的[评审流程](https://sigma-2026.github.io/orthel/?patch=review)。下方的[实测图](https://sigma-2026.github.io/orthel/#field-notes)展示同一张 DAG 的宽度、交叉和折点如何变化。
 
 ## 从源码运行
 
